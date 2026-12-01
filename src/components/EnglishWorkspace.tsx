@@ -1,0 +1,3130 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { apiFetch, speakEnglishWord } from '../lib/api.ts';
+import { APP_CONFIG } from '../config/appConfig.ts';
+import { WEEKLY_B2_C1_LESSONS } from '../data/curriculumData.ts';
+import {
+  buildWeeklyPlanFromFeedback,
+  BUILTIN_LATEST_MD_FEEDBACK_URL,
+} from '../lib/weeklyFeedbackGenerator.ts';
+import {
+  buildAntonymOptionsForWord,
+  buildSynonymOptionsForWord,
+  buildUsageNuanceQuestions,
+  getWordErrorPriorityScore,
+  getWordPracticeCategories,
+  sortWordsByPriority,
+  type PracticeCategoryFilter,
+  type PracticePoolFilter,
+} from '../lib/wordPracticeHelpers.ts';
+import type {
+  DailyEnglishPack,
+  DashboardResponse,
+  LessonItem,
+  PhraseDrillItem,
+  QuestionDrillItem,
+  SingleTranslationCheckResult,
+  TutorFeedbackItem,
+  WordItem,
+} from '../types/app.ts';
+import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
+import { GrammarPracticeTab } from './GrammarPracticeTab.tsx';
+import {
+  AlertCircle,
+  ArrowLeft,
+  BookOpen,
+  Brain,
+  CheckCircle2,
+  Code2,
+  Edit3,
+  FileText,
+  FileUp,
+  HelpCircle,
+  Layers,
+  MessageSquareQuote,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Send,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+  XCircle,
+} from 'lucide-react';
+
+interface EnglishWorkspaceProps {
+  dashboard: DashboardResponse;
+  initialLessonId?: number | null;
+  initialTab?: EnglishTab;
+  onBack: () => void;
+  onRefresh: () => void;
+  onOpenDeveloperWindow?: () => void;
+}
+
+export type EnglishTab =
+  | 'daily'
+  | 'grammar'
+  | 'words_practice'
+  | 'translation'
+  | 'phrases'
+  | 'weekly'
+  | 'tutor_feedback'
+  | 'mistakes';
+
+type WordExerciseMode =
+  | 'flipcards'
+  | 'fill_blank'
+  | 'match_pairs'
+  | 'synonyms'
+  | 'antonyms'
+  | 'usage_nuance';
+
+interface DueCard {
+  word: WordItem;
+  card: {
+    due: string;
+    scheduledDays: number;
+    reps: number;
+    lapses: number;
+  };
+}
+
+interface SentenceCheckItem {
+  status: 'green' | 'blue' | 'yellow' | 'red';
+  original: string;
+  correction: string;
+  explanation_uk: string;
+  rule: string;
+  alternatives: string[];
+}
+
+interface MistakeItem {
+  id: number;
+  originalText: string;
+  userFragment: string;
+  correction: string;
+  explanationUk: string;
+  ruleUk: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
+// Read-only C1 practice preview ONLY when the user has not yet added personal words (never saved to DB)
+const READONLY_PRACTICE_SAMPLE: WordItem[] = [
+  {
+    id: -1,
+    en: 'eloquent',
+    uk: 'красномовний, виразний',
+    whereFound: 'Демо-приклад (не збережено у словник)',
+    ipa: '/ˈeləkwənt/',
+    audioUrl: null,
+    partOfSpeech: 'прикметник',
+    examplesJson: [
+      {
+        en: 'Her eloquent rebuttal shifted the mood of the entire debate.',
+        uk: 'Її красномовне спростування змінило настрій усієї дискусії.',
+      },
+    ],
+    collocationsJson: ['eloquent speech', 'eloquent silence'],
+    antonymsJson: ['inarticulate', 'tongue-tied', 'halting'],
+    similarMistakesJson: [],
+    zipfScore: 4.1,
+    frequencyLabel: 'Інколи',
+    isNgsl: false,
+    spokenUsage: 'інколи',
+    isAiEstimated: false,
+    isIpaAiGenerated: false,
+    needsReview: false,
+    register: 'офіційне',
+    dataSource: 'manual',
+    status: 'вчу',
+    correctDaysJson: [],
+    sentenceSuccessCount: 0,
+    createdAt: '',
+    synonyms: [
+      { synonymEn: 'articulate', translationUk: 'чіткий, виразний', frequencyLabel: 'Інколи', nuanceUk: 'чітка логіка мови' },
+    ],
+  },
+  {
+    id: -2,
+    en: 'ambiguous',
+    uk: 'неоднозначний, двозначний',
+    whereFound: 'Демо-приклад (не збережено у словник)',
+    ipa: '/æmˈbɪɡjuəs/',
+    audioUrl: null,
+    partOfSpeech: 'прикметник',
+    examplesJson: [
+      {
+        en: 'The ending remains deliberately ambiguous so the viewer draws their own conclusion.',
+        uk: 'Фінал залишається навмисно неоднозначним, щоб глядач зробив власний висновок.',
+      },
+    ],
+    collocationsJson: ['remain ambiguous', 'ambiguous remark'],
+    antonymsJson: ['unambiguous', 'explicit', 'clear-cut'],
+    similarMistakesJson: [],
+    zipfScore: 4.2,
+    frequencyLabel: 'Інколи',
+    isNgsl: false,
+    spokenUsage: 'інколи',
+    isAiEstimated: false,
+    isIpaAiGenerated: false,
+    needsReview: false,
+    register: 'нейтральне',
+    dataSource: 'manual',
+    status: 'вчу',
+    correctDaysJson: [],
+    sentenceSuccessCount: 0,
+    createdAt: '',
+    synonyms: [
+      { synonymEn: 'equivocal', translationUk: 'ухильний, двозначний', frequencyLabel: 'Рідко', nuanceUk: 'книжний відтінок' },
+    ],
+  },
+  {
+    id: -3,
+    en: 'resilient',
+    uk: 'стійкий, здатний швидко відновлюватися',
+    whereFound: 'Демо-приклад (не збережено у словник)',
+    ipa: '/rɪˈzɪliənt/',
+    audioUrl: null,
+    partOfSpeech: 'прикметник',
+    examplesJson: [
+      {
+        en: 'Consistent small habits build a far more resilient routine than bursts of intensity.',
+        uk: 'Послідовні невеликі звички формують значно стійкіший ритм, ніж спалахи інтенсивності.',
+      },
+    ],
+    collocationsJson: ['resilient mindset', 'remarkably resilient'],
+    antonymsJson: ['fragile', 'vulnerable', 'brittle'],
+    similarMistakesJson: [],
+    zipfScore: 4.3,
+    frequencyLabel: 'Інколи',
+    isNgsl: false,
+    spokenUsage: 'щодня',
+    isAiEstimated: false,
+    isIpaAiGenerated: false,
+    needsReview: false,
+    register: 'нейтральне',
+    dataSource: 'manual',
+    status: 'вчу',
+    correctDaysJson: [],
+    sentenceSuccessCount: 0,
+    createdAt: '',
+    synonyms: [
+      { synonymEn: 'hardy', translationUk: 'витривалий', frequencyLabel: 'Інколи', nuanceUk: 'фізична або психологічна витривалість' },
+    ],
+  },
+  {
+    id: -4,
+    en: 'meticulous',
+    uk: 'прискіпливий до деталей, скрупульозний',
+    whereFound: 'Демо-приклад (не збережено у словник)',
+    ipa: '/məˈtɪkjələs/',
+    audioUrl: null,
+    partOfSpeech: 'прикметник',
+    examplesJson: [
+      {
+        en: 'The profile praises her meticulous attention to fabric and silhouette.',
+        uk: 'Профіль відзначає її скрупульозну увагу до тканини й силуету.',
+      },
+    ],
+    collocationsJson: ['meticulous research', 'meticulous planning'],
+    antonymsJson: ['careless', 'sloppy', 'negligent'],
+    similarMistakesJson: [],
+    zipfScore: 3.9,
+    frequencyLabel: 'Інколи',
+    isNgsl: false,
+    spokenUsage: 'інколи',
+    isAiEstimated: false,
+    isIpaAiGenerated: false,
+    needsReview: false,
+    register: 'нейтральне',
+    dataSource: 'manual',
+    status: 'вчу',
+    correctDaysJson: [],
+    sentenceSuccessCount: 0,
+    createdAt: '',
+    synonyms: [
+      { synonymEn: 'scrupulous', translationUk: 'сумлінний, ретельний', frequencyLabel: 'Рідко', nuanceUk: 'високий стандарт точності' },
+    ],
+  },
+];
+
+const FALLBACK_DISTRACTORS = ['arbitrary', 'superficial', 'redundant', 'transient', 'tentative', 'pragmatic'];
+
+const POOL_FILTERS: Array<{ id: PracticePoolFilter; label: string }> = [
+  { id: 'all', label: 'Усі слова' },
+  { id: 'errors_priority', label: 'Погано знаю / Помилки (пріоритет)' },
+  { id: 'recently_added', label: 'Недавно додані' },
+  { id: 'new_words', label: 'Лише нові' },
+  { id: 'review_words', label: 'Повторення' },
+];
+
+const CATEGORY_FILTERS: Array<{ id: PracticeCategoryFilter; label: string }> = [
+  { id: 'all', label: 'Усі категорії' },
+  { id: 'phrases', label: 'Фрази й вирази' },
+  { id: 'phrasal_verbs', label: 'Фразові дієслова' },
+  { id: 'verbs', label: 'Дієслова' },
+  { id: 'nouns', label: 'Іменники' },
+  { id: 'adjectives', label: 'Прикметники' },
+  { id: 'frequent', label: 'Часто вживані' },
+];
+
+const MATCH_PAGE_SIZE = 10;
+
+export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
+  dashboard,
+  initialLessonId,
+  initialTab = 'daily',
+  onBack,
+  onRefresh,
+  onOpenDeveloperWindow,
+}) => {
+  const [tab, setTab] = useState<EnglishTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const [showTaskModal, setShowTaskModal] = useState(false);
+  const [showNoteModal, setShowNoteModal] = useState(false);
+  const [manualAddMsg, setManualAddMsg] = useState<string | null>(null);
+
+  // Daily Pack (New words + Review words + Phrases + Tutor Feedbacks)
+  const [dailyPack, setDailyPack] = useState<DailyEnglishPack | null>(null);
+  const [userWords, setUserWords] = useState<WordItem[]>([]);
+  const [dueCards, setDueCards] = useState<DueCard[]>([]);
+  const [lessonsList, setLessonsList] = useState<LessonItem[]>([]);
+  const [mistakesList, setMistakesList] = useState<MistakeItem[]>([]);
+
+  // Inline Quick Edit / Delete for Words in "Слова дня"
+  const [quickEditWord, setQuickEditWord] = useState<WordItem | null>(null);
+  const [qEn, setQEn] = useState('');
+  const [qUk, setQUk] = useState('');
+  const [qIpa, setQIpa] = useState('');
+  const [qPos, setQPos] = useState('');
+  const [qStatus, setQStatus] = useState('нове');
+  const [qSaving, setQSaving] = useState(false);
+  const [confirmDeleteWordId, setConfirmDeleteWordId] = useState<number | null>(null);
+
+  // Word Exercises (6 games + Pool filter + Category filter + Custom Count)
+  const [poolFilter, setPoolFilter] = useState<PracticePoolFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
+  const [practiceCount, setPracticeCount] = useState<number>(10); // 0 = All matching
+  const [exMode, setExMode] = useState<WordExerciseMode>('flipcards');
+  const [useDemoSample, setUseDemoSample] = useState(false);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [isFlipped, setIsFlipped] = useState(false);
+  const [exIdx, setExIdx] = useState(0);
+  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const [exResult, setExResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [matchRound, setMatchRound] = useState(0);
+  const [matchSelectedEn, setMatchSelectedEn] = useState<number | null>(null);
+  const [matchedIds, setMatchedIds] = useState<number[]>([]);
+  const [matchErrorId, setMatchErrorId] = useState<number | null>(null);
+
+  // Translation: Passage UK->EN & Questions UK->EN
+  const [transDirection, setTransDirection] = useState<'uk_to_en' | 'en_to_uk'>('uk_to_en');
+  const [transTopic, setTransTopic] = useState('мікс часів, дебати та правила з фідбеку');
+  const [sourceText, setSourceText] = useState('');
+  const [passageMeta, setPassageMeta] = useState<{
+    usedWords: string[];
+    idealEn?: string;
+    notesUk?: string;
+  } | null>(null);
+  const [showPassageIdeal, setShowPassageIdeal] = useState(false);
+  const [userTranslation, setUserTranslation] = useState('');
+  const [passageGenerating, setPassageGenerating] = useState(false);
+  const [transChecking, setTransChecking] = useState(false);
+  const [transResult, setTransResult] = useState<{
+    overallSummaryUk: string;
+    sentences: SentenceCheckItem[];
+  } | null>(null);
+  const [disagreeOpenIdx, setDisagreeOpenIdx] = useState<number | null>(null);
+  const [disagreeReason, setDisagreeReason] = useState('');
+
+  // Question Drills
+  const [questionItems, setQuestionItems] = useState<QuestionDrillItem[]>([]);
+  const [questionLoading, setQuestionLoading] = useState(false);
+  const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
+  const [questionCheckingId, setQuestionCheckingId] = useState<string | null>(null);
+  const [questionResults, setQuestionResults] = useState<Record<string, SingleTranslationCheckResult>>({});
+
+  // Phrase Drills
+  const [phraseItems, setPhraseItems] = useState<PhraseDrillItem[]>([]);
+  const [phraseLoading, setPhraseLoading] = useState(false);
+  const [phraseAnswers, setPhraseAnswers] = useState<Record<string, string>>({});
+  const [phraseCheckingId, setPhraseCheckingId] = useState<string | null>(null);
+  const [phraseResults, setPhraseResults] = useState<Record<string, SingleTranslationCheckResult>>({});
+
+  // Weekly B2 -> C1 Topics
+  const [selectedWeekOrder, setSelectedWeekOrder] = useState<number>(
+    initialLessonId || dashboard.currentLesson?.orderNum || 1
+  );
+  const [drillAnswers, setDrillAnswers] = useState<Record<string, string>>({});
+  const [completingWeek, setCompletingWeek] = useState(false);
+  const [weekFeedback, setWeekFeedback] = useState<string | null>(null);
+  const [weeklyMcqPicked, setWeeklyMcqPicked] = useState<Record<string, string>>({});
+  const [weeklyFixInputs, setWeeklyFixInputs] = useState<Record<string, string>>({});
+  const [weeklyFixChecked, setWeeklyFixChecked] = useState<Record<string, { ok: boolean; expected: string }>>({});
+  const [importingBuiltinMd, setImportingBuiltinMd] = useState(false);
+
+  // Tutor Feedback Analyzer
+  const [tutorInput, setTutorInput] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [tutorAnalyzing, setTutorAnalyzing] = useState(false);
+  const [tutorError, setTutorError] = useState<string | null>(null);
+  const [tutorSubmitNotice, setTutorSubmitNotice] = useState<string | null>(null);
+  const [tutorHistory, setTutorHistory] = useState<TutorFeedbackItem[]>([]);
+
+  const loadWorkspaceData = async () => {
+    try {
+      const [pack, l, w, due, m, tf] = await Promise.all([
+        apiFetch<DailyEnglishPack>('/api/english/daily-pack').catch(() => null),
+        apiFetch<LessonItem[]>('/api/lessons'),
+        apiFetch<WordItem[]>('/api/words'),
+        apiFetch<DueCard[]>('/api/cards/due'),
+        apiFetch<MistakeItem[]>('/api/mistakes').catch(() => []),
+        apiFetch<TutorFeedbackItem[]>('/api/tutor-feedback').catch(() => []),
+      ]);
+      if (pack) setDailyPack(pack);
+      setLessonsList(l);
+      setUserWords(w);
+      setDueCards(due);
+      setMistakesList(m);
+      setTutorHistory(tf);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  useEffect(() => {
+    void loadWorkspaceData();
+  }, []);
+
+  const newWordsList = dailyPack?.newWords || userWords.filter((w) => w.status === 'нове');
+  const reviewWordsList = dailyPack?.reviewWords || userWords.filter((w) => w.status !== 'нове');
+
+  useEffect(() => {
+    if (tab === 'translation' && questionItems.length === 0 && !questionLoading) {
+      void handleGenerateQuestions();
+    }
+    if (tab === 'phrases' && phraseItems.length === 0 && !phraseLoading) {
+      void handleGeneratePhrases();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const weeklyMeta =
+    WEEKLY_B2_C1_LESSONS.find((w) => w.orderNum === selectedWeekOrder) || WEEKLY_B2_C1_LESSONS[0];
+  const dbLesson = lessonsList.find((l) => l.orderNum === selectedWeekOrder);
+
+  const openQuickEdit = (w: WordItem) => {
+    setQuickEditWord(w);
+    setQEn(w.en);
+    setQUk(w.uk);
+    setQIpa(w.ipa || '');
+    setQPos(w.partOfSpeech || '');
+    setQStatus(w.status || 'нове');
+  };
+
+  const handleSaveQuickEdit = async () => {
+    if (!quickEditWord || !qEn.trim() || !qUk.trim()) return;
+    setQSaving(true);
+    try {
+      await apiFetch(`/api/words/${quickEditWord.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          en: qEn.trim(),
+          uk: qUk.trim(),
+          ipa: qIpa.trim(),
+          partOfSpeech: qPos.trim(),
+          status: qStatus,
+        }),
+      });
+      setQuickEditWord(null);
+      await loadWorkspaceData();
+      onRefresh();
+    } finally {
+      setQSaving(false);
+    }
+  };
+
+  const handleDeleteWordInline = async (wordId: number) => {
+    await apiFetch(`/api/words/${wordId}`, { method: 'DELETE' });
+    setConfirmDeleteWordId(null);
+    await loadWorkspaceData();
+    onRefresh();
+  };
+
+  const handleManualAddWord = async (vocab: {
+    en: string;
+    uk: string;
+    ipa?: string;
+    partOfSpeech?: string;
+    sourceLabel: string;
+  }) => {
+    setManualAddMsg(null);
+    try {
+      let enriched: Record<string, unknown> = {};
+      try {
+        const prev = await apiFetch<{ preview: Record<string, unknown> }>('/api/words/preview', {
+          method: 'POST',
+          body: JSON.stringify({ en: vocab.en, uk: vocab.uk }),
+        });
+        enriched = prev.preview || {};
+      } catch {
+        // proceed with manual fields
+      }
+      await apiFetch('/api/words', {
+        method: 'POST',
+        body: JSON.stringify({
+          en: vocab.en,
+          uk: vocab.uk,
+          whereFound: vocab.sourceLabel,
+          ipa: vocab.ipa || enriched.ipa || '',
+          partOfSpeech: vocab.partOfSpeech || enriched.partOfSpeech || '',
+          ...enriched,
+          categories: (enriched.suggestedCategories as unknown[]) || [{ name: 'B2–C1', type: 'рівень' }],
+        }),
+      });
+      setManualAddMsg(`Додано до твого словника: «${vocab.en}» — ${vocab.uk}`);
+      await loadWorkspaceData();
+      onRefresh();
+    } catch (err: unknown) {
+      setManualAddMsg(err instanceof Error ? err.message : 'Слово вже у словнику або помилка');
+    }
+  };
+
+  const handleCompleteWeek = async () => {
+    setCompletingWeek(true);
+    setWeekFeedback(null);
+    try {
+      const idToComplete = dbLesson?.id || weeklyMeta.orderNum;
+      await apiFetch(`/api/lessons/${idToComplete}/complete`, {
+        method: 'POST',
+        body: JSON.stringify({ accuracy: 92 }),
+      });
+      setWeekFeedback('Тему тижня зараховано! День з англійської відмічено як виконаний.');
+      await loadWorkspaceData();
+      onRefresh();
+    } catch (err: unknown) {
+      setWeekFeedback(err instanceof Error ? err.message : 'Помилка збереження');
+    } finally {
+      setCompletingWeek(false);
+    }
+  };
+
+  const resetPracticeProgress = () => {
+    setCardIndex(0);
+    setExIdx(0);
+    setSelectedOption(null);
+    setExResult(null);
+    setMatchedIds([]);
+    setMatchSelectedEn(null);
+    setMatchRound(0);
+    setIsFlipped(false);
+  };
+
+  // Filtered + Priority-sorted pool for the 6 exercises
+  const filteredSortedPool = useMemo(() => {
+    if (useDemoSample && userWords.length === 0) return READONLY_PRACTICE_SAMPLE;
+
+    let base = [...userWords];
+
+    if (poolFilter === 'errors_priority') {
+      const onlyErrors = base.filter(
+        (w) =>
+          w.status === 'не знаю' ||
+          w.needsReview ||
+          (w.recentErrorDatesJson?.length ?? 0) > 0 ||
+          (w.card?.lapses ?? 0) > 0
+      );
+      base = onlyErrors.length > 0 ? sortWordsByPriority(onlyErrors) : sortWordsByPriority(base);
+    } else if (poolFilter === 'recently_added') {
+      base = [...base].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    } else if (poolFilter === 'new_words') {
+      base = sortWordsByPriority(base.filter((w) => w.status === 'нове'));
+    } else if (poolFilter === 'review_words') {
+      base = sortWordsByPriority(base.filter((w) => w.status !== 'нове'));
+    } else {
+      base = sortWordsByPriority(base);
+    }
+
+    if (categoryFilter !== 'all') {
+      base = base.filter((w) => getWordPracticeCategories(w).includes(categoryFilter));
+    }
+
+    return base;
+  }, [userWords, poolFilter, categoryFilter, useDemoSample]);
+
+  const practiceWords = useMemo(() => {
+    if (practiceCount <= 0 || practiceCount >= filteredSortedPool.length) {
+      return filteredSortedPool;
+    }
+    return filteredSortedPool.slice(0, practiceCount);
+  }, [filteredSortedPool, practiceCount]);
+
+  const flipDeck = useMemo(() => {
+    const dueIds = new Set(dueCards.map((d) => d.word.id));
+    return practiceWords.map((w) => {
+      const dueMatch = dueIds.has(w.id) ? dueCards.find((d) => d.word.id === w.id)?.card : null;
+      return {
+        word: w,
+        card: {
+          due: dueMatch?.due || w.card?.due || '',
+          scheduledDays: dueMatch?.scheduledDays || w.card?.scheduledDays || 0,
+          reps: dueMatch?.reps || w.card?.reps || 0,
+          lapses: dueMatch?.lapses || w.card?.lapses || 0,
+        },
+      };
+    });
+  }, [practiceWords, dueCards]);
+
+  const currentFlipCard = flipDeck[cardIndex % Math.max(1, flipDeck.length)] || null;
+  const currentDrillWord = practiceWords[exIdx % Math.max(1, practiceWords.length)] || null;
+
+  const handleFlipRate = async (rating: 1 | 2 | 3 | 4) => {
+    if (!currentFlipCard) return;
+    if (currentFlipCard.word.id > 0) {
+      await apiFetch(`/api/cards/${currentFlipCard.word.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      });
+      onRefresh();
+    }
+    setIsFlipped(false);
+    if (cardIndex + 1 < flipDeck.length) {
+      setCardIndex(cardIndex + 1);
+    } else {
+      setCardIndex(0);
+      if (currentFlipCard.word.id > 0) await loadWorkspaceData();
+    }
+  };
+
+  // Exercise 2: Fill in the blank (supports phrases properly)
+  const blankQuestion = useMemo(() => {
+    if (!currentDrillWord) return null;
+    const rawEx = currentDrillWord.examplesJson?.[0]?.en || '';
+    const escaped = currentDrillWord.en.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, 'i');
+    const sentenceWithBlank =
+      rawEx && regex.test(rawEx)
+        ? rawEx.replace(regex, '_____')
+        : `У цьому контексті потрібне слово або вираз зі значенням «${currentDrillWord.uk}»: She decided to use "_____" to express this idea clearly.`;
+
+    const poolForDistractors = userWords.length > 0 ? userWords : practiceWords;
+    const distractors = poolForDistractors
+      .filter((w) => w.id !== currentDrillWord.id)
+      .map((w) => w.en)
+      .filter((en, i, arr) => arr.indexOf(en) === i)
+      .slice(0, 3);
+    while (distractors.length < 3) {
+      const candidate = FALLBACK_DISTRACTORS[distractors.length % FALLBACK_DISTRACTORS.length];
+      if (!distractors.includes(candidate) && candidate !== currentDrillWord.en) {
+        distractors.push(candidate);
+      }
+    }
+    const options = [currentDrillWord.en, ...distractors].sort((a, b) => a.localeCompare(b));
+    return { sentenceWithBlank, correct: currentDrillWord.en, options };
+  }, [currentDrillWord, userWords, practiceWords]);
+
+  // Exercise 4: Synonyms (ALWAYS 4 choices via wordPracticeHelpers)
+  const synonymQuestion = useMemo(() => {
+    if (!currentDrillWord) return null;
+    const built = buildSynonymOptionsForWord(
+      currentDrillWord,
+      userWords.length > 0 ? userWords : practiceWords
+    );
+    return {
+      correct: built.correct,
+      options: built.options,
+      nuance: currentDrillWord.synonyms?.[0]?.nuanceUk || '',
+    };
+  }, [currentDrillWord, userWords, practiceWords]);
+
+  // Exercise 5: Antonyms (ALWAYS 4 choices via wordPracticeHelpers)
+  const antonymQuestion = useMemo(() => {
+    if (!currentDrillWord) return null;
+    return buildAntonymOptionsForWord(
+      currentDrillWord,
+      userWords.length > 0 ? userWords : practiceWords
+    );
+  }, [currentDrillWord, userWords, practiceWords]);
+
+  // Exercise 3: Match Pairs (NO 6-word cap — full practiceWords paginated in boards of up to 10)
+  const totalMatchRounds = Math.max(1, Math.ceil(practiceWords.length / MATCH_PAGE_SIZE));
+  const safeMatchRound = matchRound % totalMatchRounds;
+  const matchBatch = useMemo(() => {
+    const start = safeMatchRound * MATCH_PAGE_SIZE;
+    return practiceWords.slice(start, start + MATCH_PAGE_SIZE);
+  }, [practiceWords, safeMatchRound]);
+
+  const shuffledUkBatch = useMemo(
+    () => [...matchBatch].sort((a, b) => a.uk.localeCompare(b.uk)),
+    [matchBatch]
+  );
+
+  // Exercise 6: Usage Nuance & Confused Words
+  const latestFeedback = dailyPack?.latestTutorFeedback || tutorHistory[0] || null;
+  const usageQuestions = useMemo(
+    () =>
+      buildUsageNuanceQuestions(
+        practiceWords,
+        userWords.length > 0 ? userWords : practiceWords,
+        latestFeedback
+      ),
+    [practiceWords, userWords, latestFeedback]
+  );
+  const currentUsageQ = usageQuestions[exIdx % Math.max(1, usageQuestions.length)] || null;
+
+  const handleOptionAnswer = async (
+    picked: string,
+    correct: string,
+    type: 'fill_blank' | 'synonym' | 'antonym' | 'usage_nuance',
+    targetWordId?: number,
+    customExplanation?: string
+  ) => {
+    const wordIdToLog = targetWordId ?? currentDrillWord?.id ?? 0;
+    setSelectedOption(picked);
+    const ok = picked.toLowerCase() === correct.toLowerCase();
+    setExResult({
+      ok,
+      msg: ok
+        ? `Точно! «${correct}» — правильна відповідь.${customExplanation ? ` ${customExplanation}` : ''}`
+        : `Не зовсім: правильна відповідь — «${correct}».${customExplanation ? ` ${customExplanation}` : ''}`,
+    });
+    if (wordIdToLog > 0) {
+      await apiFetch('/api/exercises/attempt', {
+        method: 'POST',
+        body: JSON.stringify({
+          wordId: wordIdToLog,
+          exerciseType: type,
+          userAnswer: picked,
+          isCorrect: ok,
+        }),
+      }).catch(() => {});
+    }
+  };
+
+  const handleMatchUkTap = async (ukWord: WordItem) => {
+    if (matchSelectedEn === null) return;
+    if (matchSelectedEn === ukWord.id) {
+      setMatchedIds((prev) => [...prev, ukWord.id]);
+      setMatchSelectedEn(null);
+      setMatchErrorId(null);
+      if (ukWord.id > 0) {
+        await apiFetch('/api/exercises/attempt', {
+          method: 'POST',
+          body: JSON.stringify({
+            wordId: ukWord.id,
+            exerciseType: 'match_pairs',
+            userAnswer: ukWord.uk,
+            isCorrect: true,
+          }),
+        }).catch(() => {});
+      }
+    } else {
+      setMatchErrorId(ukWord.id);
+      if (matchSelectedEn > 0) {
+        await apiFetch('/api/exercises/attempt', {
+          method: 'POST',
+          body: JSON.stringify({
+            wordId: matchSelectedEn,
+            exerciseType: 'match_pairs',
+            userAnswer: ukWord.uk,
+            isCorrect: false,
+          }),
+        }).catch(() => {});
+      }
+      setTimeout(() => setMatchErrorId(null), 700);
+    }
+  };
+
+  // Passage generation & check
+  const handleGeneratePassage = async () => {
+    setPassageGenerating(true);
+    setTransResult(null);
+    setUserTranslation('');
+    setShowPassageIdeal(false);
+    try {
+      const res = await apiFetch<{
+        titleUk?: string;
+        textUk?: string;
+        titleEn?: string;
+        textEn?: string;
+        usedWords?: string[];
+        idealEn?: string;
+        notesUk?: string;
+      }>('/api/exercises/generate-passage', {
+        method: 'POST',
+        body: JSON.stringify({ direction: transDirection, topic: transTopic }),
+      });
+      setSourceText(res.textUk || res.textEn || '');
+      setPassageMeta({
+        usedWords: res.usedWords || [],
+        idealEn: res.idealEn,
+        notesUk: res.notesUk,
+      });
+    } catch {
+      setSourceText(
+        'Хоча ще рік тому ми сумнівалися, чи зміниться наш підхід до складних розмов, сьогодні стає зрозуміло, наскільки впевненіше ми звучатимемо, якщо звертатимемо увагу на точні прийменники й артиклі.'
+      );
+    } finally {
+      setPassageGenerating(false);
+    }
+  };
+
+  const handleCheckTranslation = async (disagreeText?: string) => {
+    if (!sourceText.trim() || !userTranslation.trim()) return;
+    setTransChecking(true);
+    try {
+      const res = await apiFetch<{ overallSummaryUk: string; sentences: SentenceCheckItem[] }>(
+        '/api/exercises/check-translation',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            sourceText: sourceText.trim(),
+            userTranslation: userTranslation.trim(),
+            direction: transDirection,
+            disagreeReason: disagreeText,
+          }),
+        }
+      );
+      setTransResult(res);
+      setDisagreeOpenIdx(null);
+      setDisagreeReason('');
+      await loadWorkspaceData();
+    } finally {
+      setTransChecking(false);
+    }
+  };
+
+  // Questions generation & instant per-question check
+  const handleGenerateQuestions = async () => {
+    setQuestionLoading(true);
+    setQuestionResults({});
+    try {
+      const res = await apiFetch<{ items: QuestionDrillItem[] }>(
+        '/api/exercises/generate-question-drill',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setQuestionItems(res.items || []);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setQuestionLoading(false);
+    }
+  };
+
+  const handleCheckSingleQuestion = async (item: QuestionDrillItem) => {
+    const ans = (questionAnswers[item.id] || '').trim();
+    if (!ans) return;
+    setQuestionCheckingId(item.id);
+    try {
+      const res = await apiFetch<SingleTranslationCheckResult>('/api/exercises/check-question', {
+        method: 'POST',
+        body: JSON.stringify({
+          promptUk: item.promptUk,
+          idealEn: item.idealEn,
+          grammarFocusUk: item.grammarFocusUk,
+          userAnswer: ans,
+        }),
+      });
+      setQuestionResults((prev) => ({ ...prev, [item.id]: res }));
+      await loadWorkspaceData();
+    } finally {
+      setQuestionCheckingId(null);
+    }
+  };
+
+  // Phrases generation & instant check
+  const handleGeneratePhrases = async () => {
+    setPhraseLoading(true);
+    setPhraseResults({});
+    try {
+      const res = await apiFetch<{ items: PhraseDrillItem[] }>(
+        '/api/exercises/generate-phrase-drill',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setPhraseItems(res.items || []);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setPhraseLoading(false);
+    }
+  };
+
+  const handleCheckSinglePhrase = async (item: PhraseDrillItem) => {
+    const ans = (phraseAnswers[item.id] || '').trim();
+    if (!ans) return;
+    setPhraseCheckingId(item.id);
+    try {
+      const res = await apiFetch<SingleTranslationCheckResult>('/api/exercises/check-phrase', {
+        method: 'POST',
+        body: JSON.stringify({
+          promptUk: item.promptUk,
+          idealEn: item.idealEn,
+          phraseEn: item.phraseEn,
+          userAnswer: ans,
+        }),
+      });
+      setPhraseResults((prev) => ({ ...prev, [item.id]: res }));
+      await loadWorkspaceData();
+    } finally {
+      setPhraseCheckingId(null);
+    }
+  };
+
+  // Tutor Feedback File Upload + Submission
+  const submitTutorFeedbackText = async (rawText: string) => {
+    if (!rawText.trim()) return;
+    setTutorAnalyzing(true);
+    setTutorError(null);
+    setTutorSubmitNotice(null);
+    try {
+      const res = await apiFetch<{
+        foundCount?: number;
+        processedCount?: number;
+        skippedPreviousCount?: number;
+        addedWords?: Array<{ en: string }>;
+      }>('/api/tutor-feedback', {
+        method: 'POST',
+        body: JSON.stringify({ rawText: rawText.trim() }),
+      });
+      const found = res.foundCount ?? res.addedWords?.length ?? 0;
+      const processed = res.processedCount ?? res.addedWords?.length ?? 0;
+      const skipped = res.skippedPreviousCount ?? 0;
+      setTutorSubmitNotice(
+        `Знайдено у фідбеку: ${found} · Опрацьовано (з нового фідбеку, без повтору попередніх): ${processed}${
+          skipped > 0 ? ` · Пропущено вже відомих: ${skipped}` : ''
+        }.`
+      );
+      setTutorInput('');
+      setUploadedFileName(null);
+      await loadWorkspaceData();
+      onRefresh();
+    } catch (err: unknown) {
+      setTutorError(err instanceof Error ? err.message : 'Не вдалося проаналізувати фідбек');
+    } finally {
+      setTutorAnalyzing(false);
+    }
+  };
+
+  const handleSubmitTutorFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitTutorFeedbackText(tutorInput);
+  };
+
+  const handleTutorFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTutorError(null);
+    try {
+      const text = await file.text();
+      setTutorInput(text);
+      setUploadedFileName(file.name);
+    } catch {
+      setTutorError('Не вдалося прочитати вибраний файл.');
+    }
+    e.target.value = '';
+  };
+
+  const handleWeeklyMdUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await submitTutorFeedbackText(text);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleImportBuiltinLatestMd = async () => {
+    setImportingBuiltinMd(true);
+    try {
+      const r = await fetch(BUILTIN_LATEST_MD_FEEDBACK_URL);
+      if (r.ok) {
+        const mdText = await r.text();
+        await submitTutorFeedbackText(mdText);
+      }
+    } finally {
+      setImportingBuiltinMd(false);
+    }
+  };
+
+  const handleDeleteTutorFeedback = async (id: number) => {
+    await apiFetch(`/api/tutor-feedback/${id}`, { method: 'DELETE' });
+    await loadWorkspaceData();
+    onRefresh();
+  };
+
+  const handleResolveMistake = async (id: number) => {
+    await apiFetch(`/api/mistakes/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ resolved: true }),
+    });
+    await loadWorkspaceData();
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
+            aria-label="Назад"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">
+              Англійська · Рівень {APP_CONFIG.targetLevelLabel}
+            </h1>
+            <p className="text-xs text-slate-400">
+              Нові слова та повторення · Англійська IPA-транскрипція · Текст і питання · Фрази · Фідбек репетитора
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenDeveloperWindow && (
+            <button
+              onClick={onOpenDeveloperWindow}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <Code2 className="h-4 w-4 text-emerald-400" />
+              Вікно розробника
+            </button>
+          )}
+          <button
+            onClick={() => setShowTaskModal(true)}
+            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Додати завдання
+          </button>
+          <button
+            onClick={() => setShowNoteModal(true)}
+            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <FileText className="h-4 w-4" />
+            Нотатка
+          </button>
+        </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-900 border border-slate-800 p-1.5">
+        {[
+          { id: 'daily', label: `Слова дня (${newWordsList.length}+${reviewWordsList.length})` },
+          { id: 'grammar', label: 'Граматика і лайфхаки (22)' },
+          { id: 'words_practice', label: `6 ігор (${userWords.length})` },
+          { id: 'translation', label: 'Текст і питання (UK→EN)' },
+          { id: 'phrases', label: 'Фрази й вирази' },
+          { id: 'tutor_feedback', label: `Фідбек репетитора (${tutorHistory.length})` },
+          { id: 'weekly', label: 'Тема тижня' },
+          { id: 'mistakes', label: `Помилки (${mistakesList.filter((m) => !m.resolved).length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id as EnglishTab)}
+            className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              tab === t.id
+                ? 'bg-slate-800 text-slate-100 shadow-sm'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {manualAddMsg && (
+        <div className="rounded-xl border border-emerald-900 bg-emerald-950/50 px-4 py-3 text-xs font-medium text-emerald-300">
+          {manualAddMsg}
+        </div>
+      )}
+
+      {/* TAB: DETAILED GRAMMAR & LIFEHACKS */}
+      {tab === 'grammar' && (
+        <GrammarPracticeTab
+          accent={dashboard.user.accent}
+          completedRuleIds={dashboard.user.grammarCompletedIdsJson || []}
+          tutorHistory={tutorHistory}
+          onRefresh={onRefresh}
+          onOpenDeveloperWindow={() => onOpenDeveloperWindow?.()}
+        />
+      )}
+
+      {/* TAB 1: DAILY ENGLISH */}
+      {tab === 'daily' && (
+        <div className="space-y-5">
+          {latestFeedback && (
+            <div className="rounded-2xl border border-emerald-900/60 bg-emerald-950/25 p-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Brain className="h-4 w-4 text-emerald-400" />
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    Останній аналіз фідбеку репетитора ({latestFeedback.date})
+                  </p>
+                </div>
+                <button
+                  onClick={() => setTab('tutor_feedback')}
+                  className="text-xs font-semibold text-emerald-400 underline"
+                >
+                  Усі деталі й новий файл фідбеку →
+                </button>
+              </div>
+              <p className="text-sm font-semibold text-slate-100">
+                Наступний урок: {latestFeedback.nextLessonTopicUk}
+              </p>
+              <p className="text-xs text-slate-300 leading-relaxed">{latestFeedback.summaryUk}</p>
+              <p className="text-xs font-semibold text-emerald-300 tabular-nums">
+                Знайдено у фідбеку: {latestFeedback.foundCount ?? latestFeedback.wordsToAddJson?.length ?? 0} · Опрацьовано:{' '}
+                {latestFeedback.processedCount ?? latestFeedback.wordsToAddJson?.length ?? 0}
+                {(latestFeedback.skippedPreviousCount ?? 0) > 0
+                  ? ` · Пропущено вже відомих: ${latestFeedback.skippedPreviousCount}`
+                  : ''}
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button
+              onClick={() => {
+                setPoolFilter('new_words');
+                resetPracticeProgress();
+                setTab('words_practice');
+              }}
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left hover:border-emerald-600 transition-colors"
+            >
+              <p className="text-xs font-semibold text-emerald-400">
+                Крок 1 · Нові слова й вирази
+              </p>
+              <p className="mt-1 text-base font-bold text-slate-100">
+                Вчити {newWordsList.length} нових у 6 іграх
+              </p>
+            </button>
+            <button
+              onClick={() => {
+                setPoolFilter('errors_priority');
+                resetPracticeProgress();
+                setTab('words_practice');
+              }}
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left hover:border-emerald-600 transition-colors"
+            >
+              <p className="text-xs font-semibold text-emerald-400">
+                Крок 2 · Помилки і повторення
+              </p>
+              <p className="mt-1 text-base font-bold text-slate-100">
+                Пріоритет слів, де є помилки
+              </p>
+            </button>
+            <button
+              onClick={() => setTab('translation')}
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-left hover:border-emerald-600 transition-colors"
+            >
+              <p className="text-xs font-semibold text-emerald-400">
+                Крок 3 · Правила репетитора на практиці
+              </p>
+              <p className="mt-1 text-base font-bold text-slate-100">
+                Перекласти текст і питання
+              </p>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* New Words List */}
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-100">
+                  Вивчення нових слів і виразів ({newWordsList.length})
+                </h2>
+                <span className="text-xs text-slate-400">Цілі фрази + IPA</span>
+              </div>
+              {newWordsList.length === 0 ? (
+                <p className="text-sm text-slate-400 py-4">
+                  Нових слів поки немає. Додай у вкладці «Словник» або завантаж фідбек репетитора.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-800">
+                  {newWordsList.map((w) => (
+                    <li key={w.id} className="py-3 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-base font-bold text-slate-50 leading-snug break-words">
+                            {w.en}
+                          </p>
+                          {w.ipa && (
+                            <p className="mt-0.5 font-mono-script text-xs text-emerald-400">
+                              {w.ipa}
+                            </p>
+                          )}
+                          <p className="mt-1 text-sm text-slate-300 leading-snug break-words">{w.uk}</p>
+                          {w.examplesJson?.[0]?.en && (
+                            <p className="mt-1 text-xs text-slate-400 italic">
+                              {w.examplesJson[0].en}
+                            </p>
+                          )}
+                          {w.whereFound && (
+                            <p className="mt-0.5 text-[11px] text-slate-500">{w.whereFound}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => speakEnglishWord(w.en, dashboard.user.accent, w.audioUrl)}
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+                            aria-label={`Озвучити ${w.en}`}
+                          >
+                            <Volume2 className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => openQuickEdit(w)}
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                            aria-label={`Редагувати ${w.en}`}
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              setConfirmDeleteWordId(confirmDeleteWordId === w.id ? null : w.id)
+                            }
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/50"
+                            aria-label={`Видалити ${w.en}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                      {confirmDeleteWordId === w.id && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs">
+                          <span className="text-rose-200">Видалити «{w.en}»?</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => handleDeleteWordInline(w.id)}
+                              className="rounded bg-rose-700 px-2.5 py-1 font-semibold text-white"
+                            >
+                              Так
+                            </button>
+                            <button
+                              onClick={() => setConfirmDeleteWordId(null)}
+                              className="rounded border border-slate-700 px-2 py-1 text-slate-300"
+                            >
+                              Ні
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Review Words List */}
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-100">
+                  Повторення слів зі словника ({reviewWordsList.length})
+                </h2>
+                <span className="text-xs text-slate-400">Раніше додані / FSRS</span>
+              </div>
+              {reviewWordsList.length === 0 ? (
+                <p className="text-sm text-slate-400 py-4">
+                  Тут з’являтимуться твої раніше вивчені слова зі словника за інтервальним повторенням.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-800">
+                  {reviewWordsList.map((w) => (
+                    <li key={w.id} className="py-3 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-base font-bold text-slate-50 leading-snug break-words">
+                            {w.en}
+                          </p>
+                          {w.ipa && (
+                            <p className="mt-0.5 font-mono-script text-xs text-emerald-400">
+                              {w.ipa}
+                            </p>
+                          )}
+                          <p className="mt-1 text-sm text-slate-300 leading-snug break-words">{w.uk}</p>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Стан: {w.status}
+                            {getWordErrorPriorityScore(w) >= 40 ? ' · пріоритет на повторення' : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => speakEnglishWord(w.en, dashboard.user.accent, w.audioUrl)}
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
+                            aria-label={`Озвучити ${w.en}`}
+                          >
+                            <Volume2 className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => openQuickEdit(w)}
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                            aria-label={`Редагувати ${w.en}`}
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              setConfirmDeleteWordId(confirmDeleteWordId === w.id ? null : w.id)
+                            }
+                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/50"
+                            aria-label={`Видалити ${w.en}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                      {confirmDeleteWordId === w.id && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-1.5 text-xs">
+                          <span className="text-rose-200">Видалити «{w.en}»?</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => handleDeleteWordInline(w.id)}
+                              className="rounded bg-rose-700 px-2.5 py-1 font-semibold text-white"
+                            >
+                              Так
+                            </button>
+                            <button
+                              onClick={() => setConfirmDeleteWordId(null)}
+                              className="rounded border border-slate-700 px-2 py-1 text-slate-300"
+                            >
+                              Ні
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+
+          {/* Dynamic Tutor Grammar Rules & Drills from Latest Feedback */}
+          {latestFeedback?.rulesJson && latestFeedback.rulesJson.length > 0 && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">
+                    Правила й дрили за фідбеком репетитора ({latestFeedback.rulesJson.length})
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Автоматично враховуються у генерації текстів, питань та грі «Ситуації та спірні слова».
+                  </p>
+                </div>
+                <button
+                  onClick={() => setTab('translation')}
+                  className="text-xs font-semibold text-emerald-400 hover:underline"
+                >
+                  Тренувати в реченнях →
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {latestFeedback.rulesJson.map((rule, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-2"
+                  >
+                    <p className="text-sm font-bold text-slate-100">
+                      {idx + 1}. {rule.titleUk}
+                    </p>
+                    {rule.wrongEn && rule.wrongEn !== '—' && (
+                      <div className="text-xs space-y-0.5">
+                        <p className="text-rose-300">✗ {rule.wrongEn}</p>
+                        <p className="font-semibold text-emerald-400">✓ {rule.betterEn}</p>
+                      </div>
+                    )}
+                    <p className="text-xs text-slate-300 leading-relaxed">{rule.ruleUk}</p>
+                    {rule.drillEn && (
+                      <p className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 border border-slate-800">
+                        <strong>Drill:</strong> {rule.drillEn}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: 6 WORD LEARNING EXERCISES */}
+      {tab === 'words_practice' && (
+        <div className="space-y-5">
+          {/* Controls: Pool Scope, Category Filter, Custom Word Count */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-4">
+            {/* Row 1: Pool Scope */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {POOL_FILTERS.map((pf) => (
+                  <button
+                    key={pf.id}
+                    onClick={() => {
+                      setPoolFilter(pf.id);
+                      resetPracticeProgress();
+                    }}
+                    className={`min-h-[36px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      poolFilter === pf.id
+                        ? 'bg-slate-100 text-slate-900'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {pf.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs text-slate-400 tabular-nums">
+                Знайдено в категорії: {filteredSortedPool.length} · У вправі: {practiceWords.length}
+              </span>
+            </div>
+
+            {/* Row 2: Category Filters */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {CATEGORY_FILTERS.map((cf) => {
+                const count =
+                  cf.id === 'all'
+                    ? userWords.length
+                    : userWords.filter((w) => getWordPracticeCategories(w).includes(cf.id)).length;
+                return (
+                  <button
+                    key={cf.id}
+                    onClick={() => {
+                      setCategoryFilter(cf.id);
+                      resetPracticeProgress();
+                    }}
+                    className={`min-h-[34px] rounded-xl px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                      categoryFilter === cf.id
+                        ? 'bg-emerald-700 text-white'
+                        : 'border border-slate-800 bg-slate-950/60 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {cf.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Row 3: Word Count Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-400">
+                  Скільки слів взяти на тренування (пріоритет — слова з помилками):
+                </span>
+                {[5, 10, 15, 20].map((cnt) => (
+                  <button
+                    key={cnt}
+                    onClick={() => {
+                      setPracticeCount(cnt);
+                      resetPracticeProgress();
+                    }}
+                    className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold tabular-nums transition-colors ${
+                      practiceCount === cnt
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {cnt}
+                  </button>
+                ))}
+                <button
+                  onClick={() => {
+                    setPracticeCount(0);
+                    resetPracticeProgress();
+                  }}
+                  className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition-colors ${
+                    practiceCount === 0
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  Усі ({filteredSortedPool.length})
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={practiceCount === 0 ? filteredSortedPool.length || '' : practiceCount}
+                  onChange={(e) => {
+                    const val = Math.max(1, Number(e.target.value) || 1);
+                    setPracticeCount(val);
+                    resetPracticeProgress();
+                  }}
+                  aria-label="Своя кількість слів"
+                  className="w-20 min-h-[34px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-center text-xs font-semibold text-slate-100 tabular-nums"
+                />
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Показ англійської IPA без української транслітерації
+              </span>
+            </div>
+          </div>
+
+          {/* Sub-mode switcher for 6 exercises */}
+          <div className="flex flex-wrap gap-1.5 rounded-2xl border border-slate-800 bg-slate-900 p-2">
+            {[
+              { id: 'flipcards', label: '1. Картки' },
+              { id: 'fill_blank', label: '2. Вставити в речення' },
+              { id: 'match_pairs', label: `3. Знайти відповідник (${practiceWords.length})` },
+              { id: 'synonyms', label: '4. Синоніми' },
+              { id: 'antonyms', label: '5. Антоніми' },
+              { id: 'usage_nuance', label: '6. Ситуації та спірні слова' },
+            ].map((m) => (
+              <button
+                key={m.id}
+                onClick={() => {
+                  setExMode(m.id as WordExerciseMode);
+                  setSelectedOption(null);
+                  setExResult(null);
+                  setIsFlipped(false);
+                }}
+                className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  exMode === m.id
+                    ? 'bg-emerald-700 text-white'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          {practiceWords.length === 0 ? (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center space-y-4">
+              <Layers className="h-8 w-8 mx-auto text-emerald-400" />
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-100">
+                  {userWords.length === 0
+                    ? 'Твій особистий словник поки порожній'
+                    : 'У вибраній категорії чи фільтрі поки немає слів'}
+                </h3>
+                <p className="text-sm text-slate-400 max-w-lg mx-auto">
+                  {userWords.length === 0
+                    ? 'Додай слова у «Словнику» або завантаж файл фідбеку від репетитора. Поки що можеш протестувати всі 6 ігор на демо-наборі.'
+                    : 'Спробуй вибрати «Усі категорії» або «Усі слова» вище.'}
+                </p>
+              </div>
+              {userWords.length === 0 && (
+                <button
+                  onClick={() => setUseDemoSample(true)}
+                  className="min-h-[44px] rounded-xl bg-slate-100 px-5 text-xs font-semibold text-slate-900"
+                >
+                  Спробувати 6 вправ на демо-прикладі
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {useDemoSample && userWords.length === 0 && (
+                <div className="flex items-center justify-between rounded-xl border border-amber-900 bg-amber-950/40 px-4 py-2.5 text-xs text-amber-200">
+                  <span>Режим попереднього перегляду вправ (демо-слова не додаються у твій словник).</span>
+                  <button onClick={() => setUseDemoSample(false)} className="font-semibold underline">
+                    Сховати демо
+                  </button>
+                </div>
+              )}
+
+              {/* EXERCISE 1: 3D FLIPPING CARDS (IPA ONLY) */}
+              {exMode === 'flipcards' && currentFlipCard && (
+                <div className="mx-auto max-w-xl space-y-4">
+                  <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Картка {(cardIndex % flipDeck.length) + 1} з {flipDeck.length}
+                    </span>
+                    <button
+                      onClick={() =>
+                        speakEnglishWord(
+                          currentFlipCard.word.en,
+                          dashboard.user.accent,
+                          currentFlipCard.word.audioUrl
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      Озвучити
+                    </button>
+                  </div>
+
+                  <div className="flip-perspective">
+                    <div
+                      onClick={() => setIsFlipped(!isFlipped)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setIsFlipped(!isFlipped);
+                        }
+                      }}
+                      className={`flip-inner cursor-pointer min-h-[300px] w-full ${
+                        isFlipped ? 'is-flipped' : ''
+                      }`}
+                    >
+                      <div className="flip-face absolute inset-0 rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8 flex flex-col items-center justify-center text-center">
+                        <p className="text-xs uppercase tracking-wider text-slate-400 mb-3">
+                          Натисни, щоб перевернути картку
+                        </p>
+                        <h3 className="text-2xl sm:text-3xl font-bold text-slate-50 leading-snug break-words">
+                          {currentFlipCard.word.en}
+                        </h3>
+                        {currentFlipCard.word.ipa && (
+                          <p className="mt-3 font-mono-script text-base text-emerald-400">
+                            {currentFlipCard.word.ipa}
+                          </p>
+                        )}
+                        {currentFlipCard.word.partOfSpeech && (
+                          <p className="mt-1.5 text-xs text-slate-400">
+                            {currentFlipCard.word.partOfSpeech}
+                          </p>
+                        )}
+                        <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                          <RotateCw className="h-3.5 w-3.5" />
+                          Перевернути
+                        </span>
+                      </div>
+
+                      <div className="flip-face flip-face-back absolute inset-0 rounded-2xl border border-emerald-900/60 bg-slate-900 p-6 sm:p-8 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs text-slate-400">
+                              {currentFlipCard.word.en} {currentFlipCard.word.ipa || ''}
+                            </span>
+                            <span className="text-xs text-emerald-400 font-medium">
+                              Натисни, щоб повернути
+                            </span>
+                          </div>
+                          <h3 className="mt-2 text-2xl font-bold text-slate-50">
+                            {currentFlipCard.word.uk}
+                          </h3>
+                          {currentFlipCard.word.examplesJson?.[0] && (
+                            <p className="mt-3 text-sm text-slate-300">
+                              “{currentFlipCard.word.examplesJson[0].en}”
+                            </p>
+                          )}
+                        </div>
+                        <div className="pt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1">
+                          {currentFlipCard.word.synonyms && currentFlipCard.word.synonyms.length > 0 && (
+                            <p>
+                              Синоніми:{' '}
+                              <span className="text-slate-200">
+                                {currentFlipCard.word.synonyms.map((s) => s.synonymEn).join(', ')}
+                              </span>
+                            </p>
+                          )}
+                          {currentFlipCard.word.antonymsJson && currentFlipCard.word.antonymsJson.length > 0 && (
+                            <p>
+                              Антоніми:{' '}
+                              <span className="text-slate-200">
+                                {currentFlipCard.word.antonymsJson.join(', ')}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isFlipped && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {[
+                        { r: 1 as const, label: 'Знову (помилка)' },
+                        { r: 2 as const, label: 'Важко' },
+                        { r: 3 as const, label: 'Добре' },
+                        { r: 4 as const, label: 'Легко' },
+                      ].map((btn) => (
+                        <button
+                          key={btn.r}
+                          onClick={() => handleFlipRate(btn.r)}
+                          className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-800"
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 2: FILL IN THE BLANK */}
+              {exMode === 'fill_blank' && currentDrillWord && blankQuestion && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Вставити слово в речення ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                    </span>
+                    <span>Підказка: {currentDrillWord.uk}</span>
+                  </div>
+                  <p className="text-lg font-semibold leading-relaxed text-slate-50">
+                    {blankQuestion.sentenceWithBlank}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {blankQuestion.options.map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => handleOptionAnswer(opt, blankQuestion.correct, 'fill_blank')}
+                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left transition-colors ${
+                          selectedOption === opt
+                            ? opt === blankQuestion.correct
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                  {exResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <button
+                        onClick={() => {
+                          setExIdx((i) => i + 1);
+                          setSelectedOption(null);
+                          setExResult(null);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+                      >
+                        Далі →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 3: MATCH UK <-> EN (SUPPORTS ALL SELECTED WORDS, PAGINATED BY 10) */}
+              {exMode === 'match_pairs' && (
+                <div className="mx-auto max-w-4xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-100">
+                        Знайти відповідник між усіма вибраними словами ({practiceWords.length})
+                      </h3>
+                      <p className="text-xs text-slate-400 tabular-nums">
+                        Раунд {safeMatchRound + 1} з {totalMatchRounds} · Пар у раунді: {matchBatch.length} · Знайдено:{' '}
+                        {matchBatch.filter((w) => matchedIds.includes(w.id)).length}/{matchBatch.length}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {totalMatchRounds > 1 && (
+                        <>
+                          <button
+                            onClick={() => {
+                              setMatchRound((r) => (r - 1 + totalMatchRounds) % totalMatchRounds);
+                              setMatchSelectedEn(null);
+                            }}
+                            className="min-h-[34px] rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800"
+                          >
+                            ← Попередній
+                          </button>
+                          <button
+                            onClick={() => {
+                              setMatchRound((r) => (r + 1) % totalMatchRounds);
+                              setMatchSelectedEn(null);
+                            }}
+                            className="min-h-[34px] rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800"
+                          >
+                            Наступний →
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() => {
+                          setMatchedIds([]);
+                          setMatchSelectedEn(null);
+                        }}
+                        className="min-h-[34px] px-2 text-xs font-semibold text-emerald-400"
+                      >
+                        Скинути
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      {matchBatch.map((w) => {
+                        const isMatched = matchedIds.includes(w.id);
+                        const isSelected = matchSelectedEn === w.id;
+                        return (
+                          <button
+                            key={w.id}
+                            disabled={isMatched}
+                            onClick={() => setMatchSelectedEn(w.id)}
+                            className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left transition-colors ${
+                              isMatched
+                                ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
+                                : isSelected
+                                  ? 'border-emerald-400 bg-emerald-950/50 text-slate-50'
+                                  : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="text-sm font-semibold block break-words">{w.en}</span>
+                            {w.ipa && (
+                              <span className="font-mono-script text-xs text-emerald-400 block">
+                                {w.ipa}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="space-y-2">
+                      {shuffledUkBatch.map((w) => {
+                        const isMatched = matchedIds.includes(w.id);
+                        const isErr = matchErrorId === w.id;
+                        return (
+                          <button
+                            key={w.id}
+                            disabled={isMatched}
+                            onClick={() => handleMatchUkTap(w)}
+                            className={`w-full min-h-[48px] rounded-xl border px-4 py-2 text-left text-sm transition-colors break-words ${
+                              isMatched
+                                ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
+                                : isErr
+                                  ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                  : 'border-slate-700 text-slate-200 hover:bg-slate-800'
+                            }`}
+                          >
+                            {w.uk}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {matchBatch.every((w) => matchedIds.includes(w.id)) && matchBatch.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                      <p className="text-sm font-semibold text-emerald-400">
+                        Усі відповідники в цьому раунді знайдено!
+                      </p>
+                      {safeMatchRound + 1 < totalMatchRounds && (
+                        <button
+                          onClick={() => {
+                            setMatchRound((r) => r + 1);
+                            setMatchSelectedEn(null);
+                          }}
+                          className="min-h-[38px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+                        >
+                          Перейти до наступної групи слів →
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 4: FIND SYNONYM (ALWAYS 4 CHOICES) */}
+              {exMode === 'synonyms' && currentDrillWord && synonymQuestion && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Знайти синонім ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                    </span>
+                    <span>{currentDrillWord.uk}</span>
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-bold text-slate-50">
+                      Який синонім найточніше відповідає «{currentDrillWord.en}»?
+                    </h3>
+                    {currentDrillWord.ipa && (
+                      <p className="mt-1 font-mono-script text-sm text-emerald-400">
+                        {currentDrillWord.ipa}
+                      </p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {synonymQuestion.options.map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => handleOptionAnswer(opt, synonymQuestion.correct, 'synonym')}
+                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
+                          selectedOption === opt
+                            ? opt === synonymQuestion.correct
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                  {exResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg} {synonymQuestion.nuance ? `(${synonymQuestion.nuance})` : ''}
+                      </p>
+                      <button
+                        onClick={() => {
+                          setExIdx((i) => i + 1);
+                          setSelectedOption(null);
+                          setExResult(null);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+                      >
+                        Наступне слово →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 5: FIND ANTONYM (ALWAYS 4 CHOICES) */}
+              {exMode === 'antonyms' && currentDrillWord && antonymQuestion && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Знайти антонім ({(exIdx % practiceWords.length) + 1} з {practiceWords.length})
+                    </span>
+                    <span>{currentDrillWord.uk}</span>
+                  </div>
+                  <div>
+                    <h3 className="text-2xl font-bold text-slate-50">
+                      Яке слово є антонімом до «{currentDrillWord.en}»?
+                    </h3>
+                    {currentDrillWord.ipa && (
+                      <p className="mt-1 font-mono-script text-sm text-emerald-400">
+                        {currentDrillWord.ipa}
+                      </p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {antonymQuestion.options.map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => handleOptionAnswer(opt, antonymQuestion.correct, 'antonym')}
+                        className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold text-left ${
+                          selectedOption === opt
+                            ? opt === antonymQuestion.correct
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                  {exResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                      <p className={`text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <button
+                        onClick={() => {
+                          setExIdx((i) => i + 1);
+                          setSelectedOption(null);
+                          setExResult(null);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+                      >
+                        Наступне слово →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* EXERCISE 6: SITUATIONAL USAGE & CONFUSED WORDS */}
+              {exMode === 'usage_nuance' && currentUsageQ && (
+                <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
+                    <span>
+                      Ситуації вживання і спірні слова ({(exIdx % usageQuestions.length) + 1} з {usageQuestions.length})
+                    </span>
+                    <span>
+                      {currentUsageQ.questionType === 'confused_pair'
+                        ? 'Спірна пара / типова плутанина'
+                        : 'Ситуація вживання'}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg sm:text-xl font-bold text-slate-50 leading-snug">
+                      {currentUsageQ.promptUk}
+                    </h3>
+                    {currentUsageQ.ipa && (
+                      <p className="mt-1 font-mono-script text-xs text-emerald-400">
+                        {currentUsageQ.targetEn} · {currentUsageQ.ipa}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {currentUsageQ.options.map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() =>
+                          handleOptionAnswer(
+                            opt,
+                            currentUsageQ.correctOption,
+                            'usage_nuance',
+                            currentUsageQ.wordId,
+                            currentUsageQ.explanationUk
+                          )
+                        }
+                        className={`w-full min-h-[46px] rounded-xl border px-4 py-2.5 text-sm font-medium text-left transition-colors ${
+                          selectedOption === opt
+                            ? opt === currentUsageQ.correctOption
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : 'border-rose-500 bg-rose-950/50 text-rose-200'
+                            : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+
+                  {exResult && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+                      <p className={`text-xs sm:text-sm font-medium ${exResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {exResult.msg}
+                      </p>
+                      <button
+                        onClick={() => {
+                          setExIdx((i) => i + 1);
+                          setSelectedOption(null);
+                          setExResult(null);
+                        }}
+                        className="min-h-[40px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 shrink-0"
+                      >
+                        Далі →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: TRANSLATION OF TEXT + INTERROGATIVE SENTENCES */}
+      {tab === 'translation' && (
+        <div className="space-y-6">
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-100">
+                  1. Текст українською з твоїх слів і правил репетитора
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Вбудовує твої слова й правила з фідбеку у складні речення з міксом часів, артиклями та прийменниками.
+                </p>
+              </div>
+              <div className="flex rounded-xl bg-slate-800 p-1">
+                {[
+                  { id: 'uk_to_en', label: 'Українська → Англійська' },
+                  { id: 'en_to_uk', label: 'Англійська → Українська' },
+                ].map((d) => (
+                  <button
+                    key={d.id}
+                    onClick={() => setTransDirection(d.id as 'uk_to_en' | 'en_to_uk')}
+                    className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
+                      transDirection === d.id
+                        ? 'bg-slate-900 text-slate-100 shadow-sm'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                value={transTopic}
+                onChange={(e) => setTransTopic(e.target.value)}
+                placeholder="Тема тексту..."
+                className="flex-1 min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100"
+              />
+              <button
+                onClick={handleGeneratePassage}
+                disabled={passageGenerating}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500 px-4 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30 whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {passageGenerating ? 'Генерую...' : 'Згенерувати текст з моїх слів і правил'}
+              </button>
+            </div>
+
+            {passageMeta && passageMeta.usedWords.length > 0 && (
+              <div className="rounded-xl bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
+                Слова для використання у перекладі:{' '}
+                <strong className="text-slate-100">{passageMeta.usedWords.join(' · ')}</strong>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <textarea
+                rows={5}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                placeholder="Натисни «Згенерувати текст з моїх слів і правил» або встав свій текст..."
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
+              />
+              <textarea
+                rows={5}
+                value={userTranslation}
+                onChange={(e) => setUserTranslation(e.target.value)}
+                placeholder="Напиши свій переклад тут, і ми одразу підкажемо, що не так і чому..."
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => handleCheckTranslation()}
+                disabled={transChecking}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" />
+                {transChecking ? 'Перевірка...' : 'Перевірити переклад'}
+              </button>
+
+              {passageMeta?.idealEn && (
+                <button
+                  onClick={() => setShowPassageIdeal(!showPassageIdeal)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 px-4 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                >
+                  {showPassageIdeal ? 'Сховати еталонний переклад' : 'Показати еталонний переклад'}
+                </button>
+              )}
+            </div>
+
+            {showPassageIdeal && passageMeta?.idealEn && (
+              <div className="rounded-xl border border-emerald-900 bg-emerald-950/30 p-4 space-y-1.5">
+                <p className="text-xs font-bold text-emerald-300">Еталонний переклад (B2→C1):</p>
+                <p className="text-sm font-medium text-slate-100">{passageMeta.idealEn}</p>
+                {passageMeta.notesUk && (
+                  <p className="text-xs text-slate-400">{passageMeta.notesUk}</p>
+                )}
+              </div>
+            )}
+
+            {transResult && (
+              <div className="space-y-4 pt-3 border-t border-slate-800">
+                <p className="text-sm font-medium text-slate-200">{transResult.overallSummaryUk}</p>
+                <div className="space-y-3">
+                  {transResult.sentences.map((s, i) => {
+                    const statusColor =
+                      s.status === 'green'
+                        ? 'border-emerald-900 bg-emerald-950/20'
+                        : s.status === 'blue'
+                          ? 'border-sky-900 bg-sky-950/20'
+                          : s.status === 'yellow'
+                            ? 'border-amber-900 bg-amber-950/20'
+                            : 'border-rose-900 bg-rose-950/20';
+
+                    return (
+                      <div key={i} className={`rounded-xl border p-4 space-y-2 ${statusColor}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-semibold text-slate-100">
+                            Твій варіант: {s.original}
+                          </p>
+                          {s.status === 'green' ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                          ) : s.status === 'red' ? (
+                            <XCircle className="h-4 w-4 text-rose-500 shrink-0" />
+                          ) : (
+                            <AlertCircle className="h-4 w-4 text-amber-500 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-sm font-semibold text-emerald-300">
+                          Правильний переклад: {s.correction}
+                        </p>
+                        <p className="text-xs text-slate-300">
+                          <strong>Що не так і чому:</strong> {s.explanation_uk} · <em>Правило: {s.rule}</em>
+                        </p>
+                        <button
+                          onClick={() => setDisagreeOpenIdx(disagreeOpenIdx === i ? null : i)}
+                          className="text-xs font-medium text-slate-400 underline"
+                        >
+                          Я не згодна
+                        </button>
+                        {disagreeOpenIdx === i && (
+                          <div className="flex gap-2 pt-1">
+                            <input
+                              value={disagreeReason}
+                              onChange={(e) => setDisagreeReason(e.target.value)}
+                              placeholder="Поясни, чому твій варіант підходить..."
+                              className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                            />
+                            <button
+                              onClick={() => handleCheckTranslation(disagreeReason)}
+                              className="min-h-[38px] rounded-lg bg-slate-100 px-3 text-xs font-semibold text-slate-900"
+                            >
+                              Переглянути
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* PART B: Ukrainian Interrogative Sentences Drill */}
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <HelpCircle className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">
+                    2. Питальні речення українською → переклад на англійську
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Складні, непрямі, заперечні питання з урахуванням слів і правил з фідбеку репетитора.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={handleGenerateQuestions}
+                disabled={questionLoading}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500 px-3.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${questionLoading ? 'animate-spin' : ''}`} />
+                {questionLoading ? 'Оновлюю...' : 'Нові 5 питань'}
+              </button>
+            </div>
+
+            {questionItems.length === 0 ? (
+              <p className="text-sm text-slate-400">Завантаження питальних вправ...</p>
+            ) : (
+              <div className="space-y-4">
+                {questionItems.map((q, idx) => {
+                  const res = questionResults[q.id];
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-slate-800 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-emerald-400">
+                          Питання {idx + 1} · {q.grammarFocusUk}
+                        </span>
+                        {q.hintWords.length > 0 && (
+                          <span className="text-slate-400">
+                            Слова-орієнтири:{' '}
+                            <strong className="text-slate-200">{q.hintWords.join(', ')}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-sm sm:text-base font-semibold text-slate-100">
+                        {q.promptUk}
+                      </p>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          value={questionAnswers[q.id] || ''}
+                          onChange={(e) =>
+                            setQuestionAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                          }
+                          placeholder="Напиши переклад цього питання англійською..."
+                          className="flex-1 min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100"
+                        />
+                        <button
+                          onClick={() => handleCheckSingleQuestion(q)}
+                          disabled={questionCheckingId === q.id}
+                          className="min-h-[44px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
+                        >
+                          {questionCheckingId === q.id ? 'Перевіряю...' : 'Перевірити'}
+                        </button>
+                      </div>
+
+                      {res && (
+                        <div
+                          className={`rounded-xl border p-3.5 space-y-1.5 text-xs ${
+                            res.isCorrect
+                              ? 'border-emerald-900 bg-emerald-950/30 text-emerald-100'
+                              : 'border-rose-900 bg-rose-950/30 text-rose-100'
+                          }`}
+                        >
+                          <p className="font-bold">
+                            {res.isCorrect ? '✓ Правильно!' : '✗ Є помилка або кращий варіант'}
+                          </p>
+                          <p>
+                            <strong>Правильний переклад:</strong> {res.correctedEn}
+                          </p>
+                          <p>
+                            <strong>Чому саме так / що не так:</strong> {res.explanationUk}
+                          </p>
+                          <p className="text-[11px] opacity-80">Правило: {res.ruleUk}</p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 4: PHRASES & EXPRESSIONS DRILLS (FULL PHRASES + IPA ONLY) */}
+      {tab === 'phrases' && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <MessageSquareQuote className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
+              <div>
+                <h2 className="text-base font-bold text-slate-100">
+                  Вправи на вивчення фраз і виразів (B2 → C1)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Повні фрази й вирази зі словника та фідбеку з англійською IPA-транскрипцією й перевіркою твого речення.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleGeneratePhrases}
+              disabled={phraseLoading}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500 px-3.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${phraseLoading ? 'animate-spin' : ''}`} />
+              {phraseLoading ? 'Генерую...' : 'Оновити набір фраз'}
+            </button>
+          </div>
+
+          {phraseItems.length === 0 ? (
+            <p className="text-sm text-slate-400">Завантаження фраз і вправ...</p>
+          ) : (
+            <div className="space-y-4">
+              {phraseItems.map((p) => {
+                const res = phraseResults[p.id];
+                return (
+                  <div
+                    key={p.id}
+                    className="rounded-xl border border-slate-800 p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-lg font-bold text-slate-50 leading-snug break-words">
+                          {p.phraseEn}
+                        </h3>
+                        {p.ipa && (
+                          <p className="font-mono-script text-xs text-emerald-400">{p.ipa}</p>
+                        )}
+                        <p className="mt-1 text-sm font-medium text-slate-200">{p.meaningUk}</p>
+                        <p className="text-xs text-slate-400">
+                          {p.situationUk} · {p.usageNoteUk}
+                        </p>
+                      </div>
+
+                      {!p.fromUserDictionary && (
+                        <button
+                          onClick={() =>
+                            handleManualAddWord({
+                              en: p.phraseEn,
+                              uk: p.meaningUk,
+                              ipa: p.ipa,
+                              partOfSpeech: 'сталий вираз',
+                              sourceLabel: 'Вправа на фрази B2→C1',
+                            })
+                          }
+                          className="min-h-[36px] shrink-0 rounded-xl border border-emerald-500 px-3 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
+                        >
+                          + В мій словник
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-slate-950/60 p-3.5">
+                      <p className="text-xs font-semibold text-slate-400 mb-1">
+                        Переклади англійською, використавши цю фразу:
+                      </p>
+                      <p className="text-sm font-medium text-slate-100">{p.promptUk}</p>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={phraseAnswers[p.id] || ''}
+                        onChange={(e) =>
+                          setPhraseAnswers((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        placeholder={`Введи речення з "${p.phraseEn}"...`}
+                        className="flex-1 min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100"
+                      />
+                      <button
+                        onClick={() => handleCheckSinglePhrase(p)}
+                        disabled={phraseCheckingId === p.id}
+                        className="min-h-[44px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
+                      >
+                        {phraseCheckingId === p.id ? 'Перевіряю...' : 'Перевірити'}
+                      </button>
+                    </div>
+
+                    {res && (
+                      <div
+                        className={`rounded-xl border p-3.5 space-y-1.5 text-xs ${
+                          res.isCorrect
+                            ? 'border-emerald-900 bg-emerald-950/30 text-emerald-100'
+                            : 'border-rose-900 bg-rose-950/30 text-rose-100'
+                        }`}
+                      >
+                        <p className="font-bold">
+                          {res.isCorrect ? '✓ Влучно й природно!' : '✗ Потрібна корекція'}
+                        </p>
+                        <p>
+                          <strong>Правильний варіант:</strong> {res.correctedEn}
+                        </p>
+                        <p>
+                          <strong>Чому так:</strong> {res.explanationUk}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: TUTOR FEEDBACK ANALYZER (.MD UPLOAD + TEXT) */}
+      {tab === 'tutor_feedback' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <form
+            onSubmit={handleSubmitTutorFeedback}
+            className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-center gap-2">
+              <Brain className="h-5 w-5 text-emerald-400" />
+              <h2 className="text-base font-bold text-slate-100">Фідбек від репетитора</h2>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-300">
+              Завантаж файл <strong>.md / .txt</strong> або встав текст фідбеку сюди. Система бере слова з розділу <em>Words to learn</em> і правильні варіанти <em>Better</em> із <em>Words used incorrectly</em> (не додаючи заголовок файлу), а правила вплітає у вправи.
+            </p>
+
+            {/* File upload for .md / .txt tutor feedback */}
+            <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-3.5 space-y-2">
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-xs font-medium text-slate-200">
+                <span className="inline-flex items-center gap-2">
+                  <FileUp className="h-4 w-4 text-emerald-400 shrink-0" />
+                  {uploadedFileName
+                    ? `Завантажено: ${uploadedFileName}`
+                    : 'Завантажити файл фідбеку (.md або .txt)'}
+                </span>
+                <span className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-emerald-400">
+                  Обрати файл
+                </span>
+                <input
+                  type="file"
+                  accept=".md,.txt,text/markdown,text/plain"
+                  onChange={handleTutorFileSelect}
+                  className="sr-only"
+                />
+              </label>
+              {uploadedFileName && (
+                <button
+                  type="button"
+                  disabled={tutorAnalyzing}
+                  onClick={() => submitTutorFeedbackText(tutorInput)}
+                  className="w-full min-h-[38px] rounded-lg bg-emerald-700/80 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  Одразу проаналізувати завантажений файл
+                </button>
+              )}
+            </div>
+
+            <textarea
+              rows={9}
+              value={tutorInput}
+              onChange={(e) => setTutorInput(e.target.value)}
+              placeholder="Або встав повний текст фідбеку від репетитора (Recommendations, Words to learn, Words used incorrectly)..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
+            />
+            {tutorError && <p className="text-xs text-rose-400">{tutorError}</p>}
+            {tutorSubmitNotice && (
+              <p className="rounded-xl border border-emerald-900 bg-emerald-950/50 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+                {tutorSubmitNotice}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={tutorAnalyzing}
+              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+            >
+              <Sparkles className="h-4 w-4" />
+              {tutorAnalyzing
+                ? 'Аналізую та розподіляю в ігри...'
+                : 'Проаналізувати фідбек і взяти слова'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 space-y-4">
+            {tutorHistory.length === 0 ? (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
+                Поки немає збереженого фідбеку. Завантаж .md-файл, встав текст ліворуч або надішли боту.
+              </div>
+            ) : (
+              tutorHistory.map((fb) => {
+                const foundCnt = fb.foundCount ?? fb.wordsToAddJson?.length ?? 0;
+                const processedCnt = fb.processedCount ?? fb.wordsToAddJson?.length ?? 0;
+                const skippedCnt = fb.skippedPreviousCount ?? 0;
+
+                return (
+                  <article
+                    key={fb.id}
+                    className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs text-slate-400 tabular-nums">
+                          {fb.date} · джерело: сайт
+                        </p>
+                        <h3 className="mt-1 text-base font-bold text-slate-100">
+                          Наступний урок: {fb.nextLessonTopicUk}
+                        </h3>
+                      </div>
+                      <button
+                        onClick={() => handleDeleteTutorFeedback(fb.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-400"
+                        aria-label="Видалити фідбек"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <p className="text-sm text-slate-300 leading-relaxed">{fb.summaryUk}</p>
+
+                    {fb.rulesJson && fb.rulesJson.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-slate-200">
+                          Нові правила за стилем репетитора ({fb.rulesJson.length}):
+                        </p>
+                        <div className="space-y-2">
+                          {fb.rulesJson.map((rule, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs space-y-1"
+                            >
+                              <p className="font-bold text-slate-100">
+                                {rIdx + 1}. {rule.titleUk}
+                              </p>
+                              {rule.wrongEn && rule.wrongEn !== '—' && (
+                                <p>
+                                  <span className="text-rose-300">✗ {rule.wrongEn}</span> →{' '}
+                                  <span className="font-semibold text-emerald-400">
+                                    ✓ {rule.betterEn}
+                                  </span>
+                                </p>
+                              )}
+                              {rule.ruleUk && <p className="text-slate-300">{rule.ruleUk}</p>}
+                              {rule.drillEn && (
+                                <p className="text-slate-200">
+                                  <strong>Drill:</strong> {rule.drillEn}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {fb.recommendationsJson && fb.recommendationsJson.length > 0 && (
+                      <div className="rounded-xl bg-slate-950/60 p-3.5 space-y-1">
+                        <p className="text-xs font-bold text-slate-200">Рекомендації репетитора:</p>
+                        <ul className="list-disc pl-4 text-xs text-slate-300 space-y-1">
+                          {fb.recommendationsJson.map((r, idx) => (
+                            <li key={idx}>{r}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {fb.wordsToAddJson && fb.wordsToAddJson.length > 0 && (
+                      <div className="rounded-xl border border-emerald-900 bg-emerald-950/20 p-3.5 text-xs space-y-1.5">
+                        <p className="font-semibold text-emerald-300">
+                          Опрацьовані слова й вирази з цього фідбеку ({fb.wordsToAddJson.length}):
+                        </p>
+                        <ul className="space-y-1.5 text-slate-300">
+                          {fb.wordsToAddJson.map((w, idx) => (
+                            <li key={idx}>
+                              <strong className="text-slate-100">{w.en}</strong>
+                              {w.ipa ? (
+                                <span className="ml-1.5 font-mono-script text-emerald-400">
+                                  {w.ipa}
+                                </span>
+                              ) : null}{' '}
+                              — {w.uk}
+                              {w.exampleEn && (
+                                <span className="block text-[11px] text-slate-400 italic">
+                                  Приклад: {w.exampleEn}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="rounded-xl bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-slate-200 tabular-nums">
+                      Знайдено у фідбеку: {foundCnt} · Опрацьовано: {processedCnt}
+                      {skippedCnt > 0 ? ` · Пропущено вже відомих із попередніх: ${skippedCnt}` : ''}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: WEEKLY B2 -> C1 TOPIC */}
+      {tab === 'weekly' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-2 max-h-[650px] overflow-y-auto">
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-400 px-1 pb-1">
+              Програма на 12 тижнів (1 тема = 1 тиждень)
+            </p>
+            {WEEKLY_B2_C1_LESSONS.map((w) => {
+              const done = lessonsList.find((x) => x.orderNum === w.orderNum)?.completed;
+              const isSelected = selectedWeekOrder === w.orderNum;
+              return (
+                <button
+                  key={w.orderNum}
+                  onClick={() => {
+                    setSelectedWeekOrder(w.orderNum);
+                    setDrillAnswers({});
+                    setWeekFeedback(null);
+                  }}
+                  className={`w-full rounded-xl border p-3 text-left transition-colors ${
+                    isSelected
+                      ? 'border-emerald-500 bg-emerald-950/30'
+                      : 'border-slate-800 hover:bg-slate-800/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-400">
+                      Тиждень {w.orderNum} · {w.level}
+                    </span>
+                    {done && <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />}
+                  </div>
+                  <p className="mt-1 text-xs font-semibold text-slate-100 leading-snug">
+                    {w.grammarTopicUk}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="lg:col-span-8 space-y-5">
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
+              <div>
+                <p className="text-xs font-semibold text-emerald-400">
+                  {weeklyMeta.level} · Тема тижня {weeklyMeta.orderNum}
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-slate-50">{weeklyMeta.topicUk}</h2>
+                <p className="mt-1 text-sm font-medium text-slate-300">
+                  {weeklyMeta.grammarTopicUk}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/70 p-4 text-sm leading-relaxed text-slate-200">
+                {weeklyMeta.grammarExplanationUk}
+              </div>
+
+              {/* Automatic Weekly Rules Generator from Latest .md Tutor Feedback */}
+              {(() => {
+                const weeklyPlan = buildWeeklyPlanFromFeedback(latestFeedback, tutorHistory);
+                return (
+                  <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-emerald-300">
+                          Автоматичний генератор правил тижня з останнього .md-фідбеку репетитора
+                        </p>
+                        {weeklyPlan ? (
+                          <p className="text-[11px] text-slate-400">
+                            Згенеровано за фідбеком ({weeklyPlan.date}): {weeklyPlan.topicUk} · правил: {weeklyPlan.rules.length} · авто-вправ: {weeklyPlan.generatedExercises.length}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-400">
+                            Завантаж .md-файл фідбеку — тижневі правила та вправи створяться автоматично.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="min-h-[34px] inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600/70 px-3 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/50 whitespace-nowrap">
+                          <FileUp className="h-3.5 w-3.5" />
+                          Завантажити .md
+                          <input
+                            type="file"
+                            accept=".md,.txt,text/markdown,text/plain"
+                            onChange={handleWeeklyMdUpload}
+                            className="sr-only"
+                          />
+                        </label>
+                        {!weeklyPlan && (
+                          <button
+                            onClick={handleImportBuiltinLatestMd}
+                            disabled={importingBuiltinMd}
+                            className="min-h-[34px] rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {importingBuiltinMd ? 'Генерація...' : 'Згенерувати з Nov 30 .md'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setTab('grammar')}
+                          className="text-xs font-semibold text-emerald-400 hover:underline whitespace-nowrap"
+                        >
+                          5 тренажерів граматики →
+                        </button>
+                      </div>
+                    </div>
+
+                    {weeklyPlan && weeklyPlan.rules.length > 0 && (
+                      <div className="space-y-2">
+                        {weeklyPlan.rules.slice(0, 6).map((tr, rIdx) => (
+                          <div
+                            key={rIdx}
+                            className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs space-y-1"
+                          >
+                            <p className="font-bold text-slate-100">{tr.titleUk}</p>
+                            {tr.wrongEn && tr.wrongEn !== '—' && (
+                              <p>
+                                <span className="text-rose-300">✗ {tr.wrongEn}</span> →{' '}
+                                <span className="font-semibold text-emerald-300">✓ {tr.betterEn}</span>
+                              </p>
+                            )}
+                            {tr.ruleUk && <p className="text-slate-300">{tr.ruleUk}</p>}
+                            {tr.drillEn && (
+                              <p className="text-slate-400">
+                                <strong className="text-slate-200">Drill:</strong> {tr.drillEn}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {weeklyPlan && weeklyPlan.generatedExercises.length > 0 && (
+                      <div className="space-y-2.5 pt-2 border-t border-emerald-900/50">
+                        <p className="text-xs font-bold text-emerald-200">
+                          Автоматично згенеровані тижневі вправи з останнього .md ({weeklyPlan.generatedExercises.length}):
+                        </p>
+                        {weeklyPlan.generatedExercises.map((gx, gIdx) => {
+                          if (gx.type === 'mcq' && gx.options) {
+                            const picked = weeklyMcqPicked[gx.id];
+                            const ok = picked === gx.correctAnswer;
+                            return (
+                              <div
+                                key={gx.id}
+                                className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-2 text-xs"
+                              >
+                                <p className="text-[11px] font-semibold text-emerald-400">
+                                  {gIdx + 1}. {gx.titleUk}
+                                </p>
+                                <p className="text-slate-300">{gx.promptUk}</p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {gx.options.map((opt) => {
+                                    const selected = picked === opt;
+                                    const cls = !picked
+                                      ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                                      : opt === gx.correctAnswer
+                                        ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                                        : selected
+                                          ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                          : 'border-slate-800 opacity-60';
+                                    return (
+                                      <button
+                                        key={opt}
+                                        onClick={() => setWeeklyMcqPicked((p) => ({ ...p, [gx.id]: opt }))}
+                                        className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-left font-semibold ${cls}`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {picked && (
+                                  <p className={ok ? 'text-emerald-400' : 'text-rose-300'}>
+                                    {ok ? '✓ Правильно! ' : `✗ Еталон: ${gx.correctAnswer}. `}
+                                    {gx.explanationUk}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          const fixRes = weeklyFixChecked[gx.id];
+                          return (
+                            <div
+                              key={gx.id}
+                              className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-2 text-xs"
+                            >
+                              <p className="text-[11px] font-semibold text-emerald-400">
+                                {gIdx + 1}. {gx.titleUk}
+                              </p>
+                              <p className="text-slate-400">{gx.promptUk}</p>
+                              <p className="text-sm font-semibold text-amber-200">{gx.questionEn}</p>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  value={weeklyFixInputs[gx.id] || ''}
+                                  onChange={(e) =>
+                                    setWeeklyFixInputs((p) => ({ ...p, [gx.id]: e.target.value }))
+                                  }
+                                  placeholder="Введи виправлений варіант англійською..."
+                                  className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                                />
+                                <button
+                                  onClick={() => {
+                                    const val = (weeklyFixInputs[gx.id] || '')
+                                      .trim()
+                                      .toLowerCase()
+                                      .replace(/’/g, "'")
+                                      .replace(/[.?!]+$/, '')
+                                      .replace(/\s+/g, ' ');
+                                    if (!val) return;
+                                    const valid = [
+                                      gx.correctAnswer,
+                                      ...(gx.acceptedAnswers || []),
+                                    ].map((x) =>
+                                      x
+                                        .trim()
+                                        .toLowerCase()
+                                        .replace(/’/g, "'")
+                                        .replace(/[.?!]+$/, '')
+                                        .replace(/\s+/g, ' ')
+                                    );
+                                    setWeeklyFixChecked((p) => ({
+                                      ...p,
+                                      [gx.id]: { ok: valid.includes(val), expected: gx.correctAnswer },
+                                    }));
+                                  }}
+                                  className="min-h-[38px] rounded-lg bg-slate-100 px-3.5 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
+                                >
+                                  Перевірити
+                                </button>
+                              </div>
+                              {fixRes && (
+                                <p className={fixRes.ok ? 'text-emerald-400' : 'text-rose-300'}>
+                                  {fixRes.ok ? '✓ Точно виправлено! ' : `✗ Еталон: ${fixRes.expected}. `}
+                                  {gx.explanationUk}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {weeklyPlan && weeklyPlan.matchedGrammarModules.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] font-semibold text-slate-300">
+                          Рекомендовані модулі нової граматики з лайфхаками:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {weeklyPlan.matchedGrammarModules.slice(0, 4).map((mr) => (
+                            <button
+                              key={mr.id}
+                              onClick={() => setTab('grammar')}
+                              className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 text-left hover:border-emerald-600 transition-colors"
+                            >
+                              <p className="text-xs font-semibold text-slate-100 leading-snug">
+                                {mr.titleUk}
+                              </p>
+                              <p className="mt-1 text-[11px] text-emerald-400 line-clamp-2">
+                                Лайфхак: {mr.lifehackUk}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Зразки складних конструкцій
+                </h3>
+                {weeklyMeta.examplesJson.map((ex, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl border border-slate-800 p-3.5 flex items-start justify-between gap-3"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-100">{ex.en}</p>
+                      <p className="mt-1 text-xs text-slate-400">{ex.uk}</p>
+                    </div>
+                    <button
+                      onClick={() => speakEnglishWord(ex.en, dashboard.user.accent)}
+                      className="min-h-[36px] min-w-[36px] shrink-0 flex items-center justify-center rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700"
+                      aria-label="Озвучити приклад"
+                    >
+                      <Volume2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-4 pt-2 border-t border-slate-800">
+                <h3 className="text-sm font-bold text-slate-100">
+                  Практика граматики (мікс часів, прийменники, артиклі, питання)
+                </h3>
+                {weeklyMeta.drills.map((d) => {
+                  const chosen = drillAnswers[d.id];
+                  const isCorrect = chosen === d.correctAnswer;
+                  return (
+                    <div
+                      key={d.id}
+                      className="rounded-xl border border-slate-800 p-4 space-y-3"
+                    >
+                      <p className="text-xs font-semibold text-emerald-400">{d.focusTag}</p>
+                      <p className="text-xs text-slate-400">{d.promptUk}</p>
+                      <p className="text-sm font-medium text-slate-100">{d.sentenceWithGapEn}</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {d.options.map((opt) => {
+                          const active = chosen === opt;
+                          const style = !chosen
+                            ? 'border-slate-700 hover:bg-slate-800'
+                            : opt === d.correctAnswer
+                              ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                              : active
+                                ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                : 'border-slate-800 opacity-60';
+                          return (
+                            <button
+                              key={opt}
+                              onClick={() => setDrillAnswers((p) => ({ ...p, [d.id]: opt }))}
+                              className={`min-h-[42px] rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${style}`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {chosen && (
+                        <p
+                          className={`text-xs leading-relaxed ${
+                            isCorrect ? 'text-emerald-400' : 'text-rose-300'
+                          }`}
+                        >
+                          {isCorrect ? '✓ Точно! ' : `✗ Правильно: ${d.correctAnswer}. `}
+                          {d.explanationUk}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <p className="text-xs font-semibold text-slate-400">
+                  Вирази до теми (у словник додаються ЛИШЕ коли ти сама натиснеш «+ В словник»):
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {weeklyMeta.targetWordsJson.map((tw) => (
+                    <div
+                      key={tw.en}
+                      className="rounded-xl border border-slate-800 p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-100 break-words">
+                          {tw.en}
+                        </p>
+                        {tw.ipa && (
+                          <p className="font-mono-script text-xs text-emerald-400">{tw.ipa}</p>
+                        )}
+                        <p className="text-xs text-slate-400 break-words">{tw.uk}</p>
+                      </div>
+                      <button
+                        onClick={() =>
+                          handleManualAddWord({
+                            ...tw,
+                            sourceLabel: `Тиждень ${weeklyMeta.orderNum}: ${weeklyMeta.grammarTopicUk}`,
+                          })
+                        }
+                        className="min-h-[34px] shrink-0 rounded-lg border border-emerald-500 px-2.5 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-950/30"
+                      >
+                        + В словник
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/60 p-4 space-y-2">
+                <p className="text-xs font-bold text-slate-200">
+                  Усне завдання для дебатів / самопрактики:
+                </p>
+                <p className="text-sm text-slate-300">{weeklyMeta.speakingPromptUk}</p>
+              </div>
+
+              {weekFeedback && (
+                <p className="text-xs font-semibold text-emerald-400">{weekFeedback}</p>
+              )}
+
+              <button
+                onClick={handleCompleteWeek}
+                disabled={completingWeek}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-6 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {completingWeek ? 'Збереження...' : 'Я опрацювала тему тижня (зарахувати день)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: MISTAKES */}
+      {tab === 'mistakes' && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-100">
+              Мої помилки ({mistakesList.length})
+            </h2>
+            <BookOpen className="h-4 w-4 text-slate-400" />
+          </div>
+          {mistakesList.length === 0 ? (
+            <p className="text-sm text-slate-400">Поки немає відкритих помилок.</p>
+          ) : (
+            <div className="space-y-3">
+              {mistakesList.map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-xl border p-4 space-y-1.5 ${
+                    m.resolved ? 'border-slate-800 opacity-60' : 'border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs text-slate-400">{m.originalText}</p>
+                    {!m.resolved && (
+                      <button
+                        onClick={() => handleResolveMistake(m.id)}
+                        className="text-xs font-semibold text-emerald-400 hover:underline shrink-0"
+                      >
+                        Опрацьовано ✓
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-sm text-rose-300 line-through">{m.userFragment}</p>
+                  <p className="text-sm font-semibold text-emerald-400">{m.correction}</p>
+                  <p className="text-xs text-slate-300">
+                    {m.explanationUk} · {m.ruleUk}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Quick Edit Word Modal inside English Workspace */}
+      {quickEditWord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-100">Редагувати слово / вираз</h2>
+              <button
+                onClick={() => setQuickEditWord(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="text-xs text-slate-400">Англійською</label>
+              <input
+                value={qEn}
+                onChange={(e) => setQEn(e.target.value)}
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-400">Українською</label>
+              <input
+                value={qUk}
+                onChange={(e) => setQUk(e.target.value)}
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400">Англійська IPA</label>
+                <input
+                  value={qIpa}
+                  onChange={(e) => setQIpa(e.target.value)}
+                  className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 font-mono-script text-xs text-emerald-300"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400">Частина мови</label>
+                <input
+                  value={qPos}
+                  onChange={(e) => setQPos(e.target.value)}
+                  className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="text-xs text-slate-400">Стан</label>
+              <select
+                value={qStatus}
+                onChange={(e) => setQStatus(e.target.value)}
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+              >
+                {['нове', 'не знаю', 'вчу', 'повторюю', 'вивчила', 'знаю'].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex gap-2.5 pt-2">
+              <button
+                onClick={handleSaveQuickEdit}
+                disabled={qSaving}
+                className="flex-1 min-h-[42px] rounded-xl bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              >
+                {qSaving ? 'Збереження...' : 'Зберегти'}
+              </button>
+              <button
+                onClick={() => setQuickEditWord(null)}
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Скасувати
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTaskModal && (
+        <QuickTaskModal
+          defaultDate={dashboard.today}
+          defaultTrack="english"
+          onClose={() => setShowTaskModal(false)}
+          onSaved={onRefresh}
+        />
+      )}
+      {showNoteModal && (
+        <QuickNoteModal
+          defaultDate={dashboard.today}
+          defaultTrack="english"
+          onClose={() => setShowNoteModal(false)}
+          onSaved={onRefresh}
+        />
+      )}
+    </div>
+  );
+};
