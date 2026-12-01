@@ -4,6 +4,7 @@ import {
   getWordPracticeCategories,
   type PracticeCategoryFilter,
 } from '../lib/wordPracticeHelpers.ts';
+import { CURATED_VOCABULARY } from '../data/curatedVocabulary.ts';
 import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   AlertTriangle,
@@ -86,6 +87,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
   const [selectedWord, setSelectedWord] = useState<WordItem | null>(null);
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [verifyingQueue, setVerifyingQueue] = useState(false);
+  const [syncingCurated, setSyncingCurated] = useState(false);
 
   // Clear All & Inline Delete Confirmations (no window.confirm)
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -443,6 +445,26 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     }
   };
 
+  const handleSyncCurated = async () => {
+    setSyncingCurated(true);
+    setActionFeedback(null);
+    try {
+      const res = await apiFetch<{ addedCount: number; totalCount: number }>(
+        '/api/words/sync-curated',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setActionFeedback(
+        res.addedCount > 0
+          ? `Додано нових слів: ${res.addedCount}. Усього в словнику: ${res.totalCount}.`
+          : `Усі базові слова вже є у словнику (${res.totalCount}).`
+      );
+      await loadWords();
+      onWordsChanged?.();
+    } finally {
+      setSyncingCurated(false);
+    }
+  };
+
   const uniquePartsOfSpeech = useMemo(() => {
     const set = new Set<string>();
     for (const w of wordsList) {
@@ -550,6 +572,16 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               <FilePlus2 className="h-4 w-4" />
               Імпорт формату / JSON
             </button>
+            {wordsList.length < CURATED_VOCABULARY.length && (
+              <button
+                onClick={handleSyncCurated}
+                disabled={syncingCurated}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-sky-700/70 bg-sky-950/30 px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-950/50 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {syncingCurated ? 'Додавання...' : 'Додати всі базові слова'}
+              </button>
+            )}
             {aiQueueCount > 0 && (
               <button
                 onClick={handleVerifyAiQueue}

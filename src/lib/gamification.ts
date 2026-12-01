@@ -60,6 +60,9 @@ export function recordDailyLogin(
   gamification: GamificationStoreState,
   today: string
 ): boolean {
+  if (!Array.isArray(gamification.loginDates)) gamification.loginDates = [];
+  if (!gamification.dailyActivity) gamification.dailyActivity = {};
+  if (!gamification.todayCompletedByDate) gamification.todayCompletedByDate = {};
   if (gamification.loginDates.includes(today)) {
     return false;
   }
@@ -79,6 +82,9 @@ export function recordExerciseCompletion(
   pointsEarned = 5,
   completionsCount = 1
 ): void {
+  if (!Array.isArray(gamification.loginDates)) gamification.loginDates = [];
+  if (!gamification.dailyActivity) gamification.dailyActivity = {};
+  if (!gamification.todayCompletedByDate) gamification.todayCompletedByDate = {};
   if (!gamification.loginDates.includes(today)) {
     gamification.loginDates.push(today);
     gamification.points = (gamification.points || 0) + 1;

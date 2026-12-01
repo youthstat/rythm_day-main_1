@@ -59,6 +59,7 @@ import type {
 } from '../types/app.ts';
 
 const STORE_KEY = 'rytm_dnya_local_store_v2';
+const CURRENT_CURATED_SEED_VERSION = 3;
 
 export interface LocalNoteItem {
   id: number;
@@ -96,6 +97,7 @@ export interface LocalStoreState {
   developerProposals?: DeveloperProposalItem[];
   developerProposalsSeeded?: boolean;
   curatedSeeded?: boolean;
+  curatedSeedVersion?: number;
   gamification?: GamificationStoreState;
   completedLessonIds: number[];
 }
@@ -182,6 +184,7 @@ function createInitialState(): LocalStoreState {
     })),
     developerProposalsSeeded: true,
     curatedSeeded: false,
+    curatedSeedVersion: 0,
     gamification: createInitialGamificationState(today),
     completedLessonIds: [],
   };
@@ -214,7 +217,13 @@ function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
     changed = true;
   }
 
-  if (!state.curatedSeeded) {
+  const maxExistingId = state.words.reduce((max, w) => Math.max(max, w.id || 0), 100);
+  if ((state.nextId || 0) < maxExistingId) {
+    state.nextId = maxExistingId;
+    changed = true;
+  }
+
+  if (!state.curatedSeeded || (state.curatedSeedVersion ?? 0) < CURRENT_CURATED_SEED_VERSION) {
     for (const entry of [...CURATED_VOCABULARY].reverse()) {
       const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.part_of_speech);
       if (dup) {
@@ -298,6 +307,7 @@ function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
       }
     }
     state.curatedSeeded = true;
+    state.curatedSeedVersion = CURRENT_CURATED_SEED_VERSION;
     changed = true;
   }
 
@@ -418,8 +428,8 @@ export async function hydrateLocalStoreFromCloud(user: User): Promise<void> {
   const local = loadState();
   const merged = await loadCloudAppState(user, local);
   merged.words = (merged.words || []).map((w) => normalizeWordMetadata(w));
-  seedCuratedVocabularyIfNeeded(merged);
-  saveState(merged, true);
+  const seededChanged = seedCuratedVocabularyIfNeeded(merged);
+  saveState(merged, !seededChanged);
 }
 
 function ensureTodayPlan(state: LocalStoreState): DailyPlan {
@@ -947,6 +957,17 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     saveState(state);
     return { word: expanded } as T;
   }
+  if (path === '/api/words/sync-curated' && method === 'POST') {
+    const beforeCount = state.words.length;
+    state.curatedSeeded = false;
+    state.curatedSeedVersion = 0;
+    seedCuratedVocabularyIfNeeded(state);
+    saveState(state);
+    return {
+      addedCount: Math.max(0, state.words.length - beforeCount),
+      totalCount: state.words.length,
+    } as T;
+  }
   if (path === '/api/words/import-csv' && method === 'POST') {
     const csvText = String(body.csv || '');
     const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -1000,6 +1021,8 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
   if (path === '/api/words/clear' && method === 'DELETE') {
     state.words = [];
+    state.curatedSeeded = true;
+    state.curatedSeedVersion = CURRENT_CURATED_SEED_VERSION;
     saveState(state);
     return { ok: true } as T;
   }

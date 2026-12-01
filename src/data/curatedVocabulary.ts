@@ -1,3 +1,5 @@
+import { SESSION_VOCABULARY_NOV } from './sessionVocabularyNov.ts';
+
 export interface CuratedVocabularyEntry {
   term: string;
   translation: string;
@@ -11,7 +13,7 @@ export interface CuratedVocabularyEntry {
   aiCorrectedIpa?: boolean;
 }
 
-export const CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
+const BASE_CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
   {
     term: 'a hedge against',
     translation: 'страховка від',
@@ -1483,4 +1485,177 @@ export const CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
     ],
     collocations: ['you bet I will', 'you bet, anytime'],
   },
+  {
+    term: 'high-stakes exam',
+    translation: 'іспит із високими ставками',
+    ipa: '/ˈhaɪ steɪks ɪɡˈzæm/',
+    part_of_speech: 'noun',
+    synonyms: ['crucial test', 'decisive exam', 'make-or-break test'],
+    antonyms: ['low-stakes quiz', 'informal check'],
+    usage: 'у навчанні та дебатах про систему оцінювання, коли від одного іспиту залежить вступ або майбутнє',
+    examples: [
+      { en: 'Stress often comes from relying on a single high-stakes exam.', uk: 'Стрес часто виникає через залежність від одного іспиту з високими ставками.' },
+      { en: 'A high-stakes exam rarely reflects consistent everyday effort.', uk: 'Іспит із високими ставками рідко відображає стабільні щоденні зусилля.' },
+    ],
+    collocations: ['pass a high-stakes exam', 'high-stakes testing'],
+  },
+  {
+    term: 'to abolish',
+    translation: 'скасувати',
+    ipa: '/tu əˈbɑːlɪʃ/',
+    part_of_speech: 'verb',
+    synonyms: ['eliminate', 'repeal', 'do away with', 'scrap'],
+    antonyms: ['establish', 'introduce', 'preserve'],
+    usage: 'для офіційного або системного скасування правил, законів, традицій чи оцінок',
+    examples: [
+      { en: 'Several progressive schools decided to abolish letter grades.', uk: 'Кілька прогресивних шкіл вирішили скасувати літерні оцінки.' },
+      { en: 'Do we really need to abolish grading, or simply redesign feedback?', uk: 'Чи справді потрібно скасувати оцінювання, чи просто переосмислити фідбек?' },
+    ],
+    collocations: ['abolish grades', 'abolish an outdated rule', 'vote to abolish'],
+  },
+  {
+    term: 'assessment',
+    translation: 'оцінювання',
+    ipa: '/əˈsɛsmənt/',
+    part_of_speech: 'noun',
+    synonyms: ['evaluation', 'appraisal', 'review', 'grading'],
+    antonyms: ['guesswork', 'neglect'],
+    usage: 'в освіті, роботі й аналітиці для позначення оцінки знань, навичок або ситуації',
+    examples: [
+      { en: 'I am against grades as labels, not against thoughtful assessment.', uk: 'Я проти оцінок як ярликів, але не проти продуманого оцінювання.' },
+      { en: 'Continuous assessment gives a fairer picture than one final test.', uk: 'Постійне оцінювання дає справедливішу картину, ніж один фінальний тест.' },
+    ],
+    collocations: ['continuous assessment', 'risk assessment', 'fair assessment'],
+  },
+  {
+    term: 'a label',
+    translation: 'ярлик',
+    ipa: '/ə ˈleɪbəl/',
+    part_of_speech: 'noun',
+    synonyms: ['tag', 'stereotype', 'designation', 'classification'],
+    antonyms: ['nuance', 'individuality'],
+    usage: 'коли людину або явище спрощено позначають однією категорією чи оцінкою',
+    examples: [
+      { en: 'A low grade quickly turns into a painful label for a student.', uk: 'Низька оцінка швидко перетворюється на болісний ярлик для учня.' },
+      { en: 'Try to look past the label and observe how the person actually works.', uk: 'Спробуй зазирнути за ярлик і подивитися, як людина справді працює.' },
+    ],
+    collocations: ['stick a label on', 'avoid labels', 'grades as labels'],
+  },
+  {
+    term: 'to single someone out',
+    translation: 'виділяти, виокремлювати когось',
+    ipa: '/tu ˈsɪŋɡəl ˈsʌmwʌn aʊt/',
+    part_of_speech: 'phrasal verb',
+    synonyms: ['pick out', 'isolate', 'spotlight', 'target'],
+    antonyms: ['treat equally', 'overlook', 'group together'],
+    usage: 'коли одну людину виокремлюють серед усіх — для похвали або критики',
+    examples: [
+      { en: 'Rigid rankings often single out the weakest students in front of everyone.', uk: 'Жорсткі рейтинги часто виокремлюють найслабших учнів перед усіма.' },
+      { en: 'The coach singled her out for staying calm under pressure.', uk: 'Тренер окремо відзначив її за спокій під тиском.' },
+    ],
+    collocations: ['single out for praise', 'single out a student'],
+  },
+  {
+    term: 'favouritism',
+    translation: 'фаворитизм / упередженість',
+    ipa: '/ˈfeɪvərɪtɪzəm/',
+    part_of_speech: 'noun',
+    synonyms: ['bias', 'partiality', 'preferential treatment'],
+    antonyms: ['fairness', 'impartiality', 'objectivity'],
+    usage: 'у школі, команді або на роботі, коли комусь надають несправедливу перевагу',
+    examples: [
+      { en: 'Transparent criteria help prevent favouritism in grading.', uk: 'Прозорі критерії допомагають запобігти фаворитизму в оцінюванні.' },
+      { en: 'Employees lose motivation fast when they sense favouritism.', uk: 'Працівники швидко втрачають мотивацію, коли відчувають фаворитизм.' },
+    ],
+    collocations: ['show favouritism', 'accuse of favouritism'],
+  },
+  {
+    term: "teacher's pet",
+    translation: 'улюбленець вчителя',
+    ipa: '/ˈtiːtʃərz pɛt/',
+    part_of_speech: 'idiom',
+    synonyms: ['favourite student', 'golden child', 'preferred pupil'],
+    antonyms: ['outcast', 'black sheep'],
+    usage: 'у розмовній англійській про учня, до якого викладач ставиться надто прихильно',
+    examples: [
+      { en: 'Nobody liked how the teacher’s pet always got the easiest tasks.', uk: 'Нікому не подобалося, що улюбленець вчителя завжди отримував найлегші завдання.' },
+      { en: 'Objective feedback stops the teacher’s pet from getting automatic top marks.', uk: 'Об’єктивний фідбек не дає улюбленцю вчителя автоматично отримувати найвищі бали.' },
+    ],
+    collocations: ['become the teacher’s pet', 'act like a teacher’s pet'],
+  },
+  {
+    term: 'trial period',
+    translation: 'випробувальний термін',
+    ipa: '/ˈtraɪəl ˈpɪriəd/',
+    part_of_speech: 'noun',
+    synonyms: ['probation period', 'test run', 'pilot phase'],
+    antonyms: ['permanent contract', 'full tenure'],
+    usage: 'у роботі та наймі, коли кандидата перевіряють у реальних умовах перед остаточним рішенням',
+    examples: [
+      { en: 'A short trial period shows far more than a polished resume.', uk: 'Короткий випробувальний термін показує значно більше, ніж відшліфоване резюме.' },
+      { en: 'Both candidates agreed to complete a one-week trial period.', uk: 'Обидва кандидати погодилися пройти тижневий випробувальний термін.' },
+    ],
+    collocations: ['complete a trial period', 'on a trial period', 'two-week trial period'],
+  },
+  {
+    term: 'admissions committee',
+    translation: 'приймальна комісія',
+    ipa: '/ədˈmɪʃənz kəˈmɪti/',
+    part_of_speech: 'noun',
+    synonyms: ['selection board', 'admissions panel', 'review board'],
+    antonyms: ['applicant', 'student body'],
+    usage: 'в університетах або освітніх програмах для позначення комісії, що оцінює заявки вступників',
+    examples: [
+      { en: 'The admissions committee reviewed every motivation letter carefully.', uk: 'Приймальна комісія уважно розглянула кожен мотиваційний лист.' },
+      { en: 'A member of the admissions committee called me to ask follow-up questions.', uk: 'Член приймальної комісії зателефонував мені, щоб поставити уточнювальні питання.' },
+    ],
+    collocations: ['impress the admissions committee', 'admissions committee interview'],
+  },
+  {
+    term: 'to be passionate about',
+    translation: 'горіти чимось, захоплюватися',
+    ipa: '/tu bi ˈpæʃənət əˈbaʊt/',
+    part_of_speech: 'phrase',
+    synonyms: ['be enthusiastic about', 'care deeply about', 'be devoted to'],
+    antonyms: ['be indifferent to', 'be apathetic about'],
+    usage: 'для опису щирого інтересу та сильного захоплення певною справою чи темою',
+    examples: [
+      { en: 'You can tell immediately when a speaker is passionate about her subject.', uk: 'Одразу помітно, коли промовець щиро захоплюється своєю темою.' },
+      { en: 'He is deeply passionate about screenwriting and character arcs.', uk: 'Він дуже горить сценаристикою та арками персонажів.' },
+    ],
+    collocations: ['deeply passionate about', 'genuinely passionate about'],
+  },
+  {
+    term: 'a link between',
+    translation: 'зв’язок між',
+    ipa: '/ə lɪŋk bɪˈtwiːn/',
+    part_of_speech: 'phrase',
+    synonyms: ['a connection between', 'a correlation between', 'a tie between'],
+    antonyms: ['a disconnect between', 'a separation'],
+    usage: 'у дебатах, дослідженнях і логіці, щоб показати причинно-наслідковий або смисловий зв’язок',
+    examples: [
+      { en: 'Research shows a clear link between chronic stress and poor sleep.', uk: 'Дослідження показує чіткий зв’язок між хронічним стресом і поганим сном.' },
+      { en: 'Is there a direct link between school rankings and student anxiety?', uk: 'Чи існує прямий зв’язок між шкільними рейтингами та тривожністю учнів?' },
+    ],
+    collocations: ['a clear link between', 'establish a link between', 'direct link between'],
+  },
+  {
+    term: 'to dodge the question',
+    translation: 'ухилятися від питання',
+    ipa: '/tu dɑːdʒ ðə ˈkwɛstʃən/',
+    part_of_speech: 'phrase',
+    synonyms: ['evade the question', 'sidestep', 'duck the issue'],
+    antonyms: ['answer directly', 'address head-on'],
+    usage: 'у дебатах, інтерв’ю чи суперечках, коли співрозмовник уникає прямої відповіді',
+    examples: [
+      { en: 'Do not dodge the question — give a concise answer first and then explain.', uk: 'Не ухиляйся від питання — спершу дай стислу відповідь, а потім поясни.' },
+      { en: 'The moderator noticed that the politician tried to dodge the question.', uk: 'Модератор помітив, що політик намагався ухилитися від питання.' },
+    ],
+    collocations: ['cleverly dodge the question', 'refuse to dodge the question'],
+  },
+];
+
+export const CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
+  ...BASE_CURATED_VOCABULARY,
+  ...SESSION_VOCABULARY_NOV,
 ];

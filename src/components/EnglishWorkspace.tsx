@@ -28,6 +28,7 @@ import type {
 } from '../types/app.ts';
 import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
 import { GrammarPracticeTab } from './GrammarPracticeTab.tsx';
+import { AccordionRecallGame } from './AccordionRecallGame.tsx';
 import {
   AlertCircle,
   ArrowLeft,
@@ -77,7 +78,8 @@ type WordExerciseMode =
   | 'match_pairs'
   | 'synonyms'
   | 'antonyms'
-  | 'usage_nuance';
+  | 'usage_nuance'
+  | 'accordion';
 
 interface DueCard {
   word: WordItem;
@@ -1521,6 +1523,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               { id: 'synonyms', label: '4. Синоніми' },
               { id: 'antonyms', label: '5. Антоніми' },
               { id: 'usage_nuance', label: '6. Ситуації та спірні слова' },
+              { id: 'accordion', label: '7. Папір-гармошка' },
             ].map((m) => (
               <button
                 key={m.id}
@@ -2085,6 +2088,29 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* EXERCISE 7: PAPER ACCORDION ACTIVE RECALL */}
+              {exMode === 'accordion' && (
+                <AccordionRecallGame
+                  practiceWords={practiceWords}
+                  allWords={userWords}
+                  accent={dashboard.user.accent}
+                  onCompleteRound={async (results) => {
+                    for (const res of results) {
+                      await apiFetch('/api/exercises/attempt', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          wordId: res.wordId,
+                          exerciseType: 'accordion_recall',
+                          userAnswer: res.userAnswer,
+                          isCorrect: res.isCorrect,
+                        }),
+                      }).catch(() => {});
+                    }
+                    onRefresh();
+                  }}
+                />
               )}
             </>
           )}

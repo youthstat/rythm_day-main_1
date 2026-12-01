@@ -55,8 +55,15 @@ function parseListField(raw: string): string[] {
  * Підтримує також «–» та « - » як розділювачі, а також JSON-масиви/об'єкти.
  */
 export function parseFormattedWordLine(line: string): ParsedWordEntry | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) return null;
+  let trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /^-{3,}$/.test(trimmed)) {
+    return null;
+  }
+  if (/^\*\*Примітка:\*\*/i.test(trimmed)) return null;
+
+  // Прибираємо маркер списку («- », «* », «• »)
+  trimmed = trimmed.replace(/^[-*•]\s+/, '').trim();
+  if (!trimmed) return null;
 
   // Розділяємо за довгим тире «—», коротким «–» або « - » (з пробілами, щоб не ламати дефіси в словах)
   const parts = trimmed
@@ -66,9 +73,12 @@ export function parseFormattedWordLine(line: string): ParsedWordEntry | null {
 
   if (parts.length < 2) return null;
 
-  const term = parts[0];
-  const translation = parts[1];
-  if (!term || !translation) return null;
+  const term = normalizeSpaces(parts[0].replace(/\*\*/g, '').replace(/`/g, '').replace(/^["'«]|["'»]$/g, ''));
+  const translation = normalizeSpaces(parts[1].replace(/\*\*/g, '').replace(/`/g, ''));
+  if (!term || !translation || term.length > 100) return null;
+  if (/^\[(вираз|слово|word|term|expression)\]$/i.test(term) || /^\[(переклад|translation)\]$/i.test(translation)) {
+    return null;
+  }
 
   let ipa = '';
   let partOfSpeech = '';
