@@ -134,6 +134,7 @@ export interface WordItem {
   readingUk?: string | null;
   audioUrl: string | null;
   partOfSpeech: string | null;
+  usageUk?: string | null;
   examplesJson: Array<{ en: string; uk: string }> | null;
   collocationsJson: string[] | null;
   antonymsJson?: string[] | null;
@@ -148,6 +149,12 @@ export interface WordItem {
   register: string;
   dataSource: string;
   status: string;
+  repetitionCount?: number;
+  priority?: 'high' | 'medium' | 'normal';
+  lastReviewedAt?: string | null;
+  aiVerified?: boolean;
+  aiCorrectedIpa?: boolean;
+  aiCheckedAt?: string | null;
   correctDaysJson: string[] | null;
   recentErrorDatesJson?: string[] | null;
   sentenceSuccessCount: number;
@@ -161,6 +168,28 @@ export interface WordItem {
     lapses: number;
     state: number;
   } | null;
+}
+
+export interface GamificationBadge {
+  id: string;
+  title: string;
+  description: string;
+  threshold: number;
+  kind: 'streak' | 'completions' | 'words';
+  unlocked: boolean;
+  unlockedAt?: string | null;
+}
+
+export interface GamificationSummary {
+  loginStreak: number;
+  longestStreak: number;
+  points: number;
+  todayCompletedCount: number;
+  todayTargetCount: number;
+  totalCompletedCount: number;
+  loginDatesCount: number;
+  badges: GamificationBadge[];
+  recentActivity: Array<{ date: string; completions: number; points: number }>;
 }
 
 export interface LessonItem {
@@ -237,9 +266,12 @@ export interface QuestionDrillItem {
   id: string;
   promptUk: string;
   hintWords: string[];
+  targetWordIds?: number[];
+  targetTerms?: Array<{ en: string; uk: string; exampleEn?: string }>;
   grammarFocusUk: string;
   idealEn: string;
   ruleUk: string;
+  exampleEn?: string;
 }
 
 export interface SingleTranslationCheckResult {
@@ -248,10 +280,14 @@ export interface SingleTranslationCheckResult {
   explanationUk: string;
   ruleUk: string;
   alternatives: string[];
+  exampleEn?: string;
+  usedTargetTerms?: string[];
+  missingTargetTerms?: string[];
 }
 
 export interface PhraseDrillItem {
   id: string;
+  wordId?: number;
   phraseEn: string;
   ipa: string;
   readingUk: string;
@@ -274,6 +310,8 @@ export interface DashboardResponse {
     selfDev: number;
     screenwriting: number;
   };
+  gamification: GamificationSummary;
+  wordOfTheDay: WordItem | null;
   dueCardsCount: number;
   accuracy7d: number;
   adaptive: {

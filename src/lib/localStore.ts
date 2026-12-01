@@ -15,6 +15,31 @@ import {
   extractDeveloperProposalTitlesFromFeedback,
 } from '../data/grammarData.ts';
 import { extractStructuredTutorFeedback } from './tutorFeedbackParser.ts';
+import { CURATED_VOCABULARY } from '../data/curatedVocabulary.ts';
+import {
+  buildWordItemFromParsedEntry,
+  findDuplicateByTermAndPos,
+  mergeMissingFieldsIntoWord,
+  normalizeIpa,
+  normalizeSpaces,
+  parseWordBatchInput,
+  toSynonymItems,
+} from './wordEntryParser.ts';
+import { expandWordCardData, verifyWordWithLinguisticAI } from './wordEnrichment.ts';
+import {
+  evaluatePassageTranslation,
+  evaluateSingleTranslation,
+  generateContextualPassage,
+  generateSixQuestions,
+  prioritizeWordsForPractice,
+} from './contextualPracticeGenerator.ts';
+import {
+  buildGamificationSummary,
+  createInitialGamificationState,
+  recordDailyLogin,
+  recordExerciseCompletion,
+  type GamificationStoreState,
+} from './gamification.ts';
 import type {
   DailyEnglishPack,
   DailyPlan,
@@ -27,7 +52,6 @@ import type {
   QuestionDrillItem,
   ScreenplayAnalysisNoteItem,
   SelfDevEntryItem,
-  SingleTranslationCheckResult,
   StoryIdeaItem,
   TutorFeedbackItem,
   UserProfile,
@@ -71,6 +95,8 @@ export interface LocalStoreState {
   tutorFeedbacks: TutorFeedbackItem[];
   developerProposals?: DeveloperProposalItem[];
   developerProposalsSeeded?: boolean;
+  curatedSeeded?: boolean;
+  gamification?: GamificationStoreState;
   completedLessonIds: number[];
 }
 
@@ -155,8 +181,154 @@ function createInitialState(): LocalStoreState {
       createdAt: new Date().toISOString(),
     })),
     developerProposalsSeeded: true,
+    curatedSeeded: false,
+    gamification: createInitialGamificationState(today),
     completedLessonIds: [],
   };
+}
+
+function normalizeWordMetadata(w: WordItem): WordItem {
+  const reps = w.repetitionCount ?? w.card?.reps ?? 0;
+  const fixedUk = (w.uk || '')
+    .replace(/величиний/g, 'величний')
+    .replace(/випадково зустрілися/g, 'випадково зустрітися');
+  return {
+    ...w,
+    uk: fixedUk,
+    readingUk: '',
+    repetitionCount: reps,
+    priority: reps === 0 ? 'high' : reps <= 2 ? 'medium' : 'normal',
+    lastReviewedAt: w.lastReviewedAt ?? null,
+    aiVerified: Boolean(w.aiVerified),
+    aiCorrectedIpa: Boolean(w.aiCorrectedIpa),
+    aiCheckedAt: w.aiCheckedAt ?? null,
+  };
+}
+
+function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
+  let changed = false;
+  const now = new Date().toISOString();
+
+  if (!state.gamification) {
+    state.gamification = createInitialGamificationState(getKyivTodayClient());
+    changed = true;
+  }
+
+  if (!state.curatedSeeded) {
+    for (const entry of [...CURATED_VOCABULARY].reverse()) {
+      const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.part_of_speech);
+      if (dup) {
+        const merged = mergeMissingFieldsIntoWord(dup, {
+          term: entry.term,
+          translation: entry.translation,
+          ipa: entry.ipa,
+          partOfSpeech: entry.part_of_speech,
+          synonyms: entry.synonyms,
+          antonyms: entry.antonyms,
+          usage: entry.usage,
+        });
+        if (!dup.examplesJson || dup.examplesJson.length === 0) {
+          dup.examplesJson = entry.examples;
+          changed = true;
+        }
+        if (!dup.collocationsJson || dup.collocationsJson.length === 0) {
+          dup.collocationsJson = entry.collocations;
+          changed = true;
+        }
+        if (!dup.aiVerified) {
+          dup.aiVerified = true;
+          dup.aiCheckedAt = now;
+          changed = true;
+        }
+        if (merged) changed = true;
+      } else {
+        const word: WordItem = {
+          id: ++state.nextId,
+          en: entry.term,
+          uk: entry.translation,
+          whereFound: 'Словник B2→C1',
+          ipa: normalizeIpa(entry.ipa),
+          readingUk: '',
+          audioUrl: null,
+          partOfSpeech: entry.part_of_speech,
+          usageUk: entry.usage,
+          examplesJson: entry.examples,
+          collocationsJson: entry.collocations,
+          antonymsJson: entry.antonyms,
+          similarMistakesJson: [],
+          zipfScore: 4.3,
+          frequencyLabel: 'Часто',
+          isNgsl: false,
+          spokenUsage: 'часто',
+          isAiEstimated: false,
+          isIpaAiGenerated: false,
+          needsReview: false,
+          register: 'нейтральне',
+          dataSource: 'curated_seed',
+          status: 'нове',
+          repetitionCount: 0,
+          priority: 'high',
+          lastReviewedAt: null,
+          aiVerified: true,
+          aiCorrectedIpa: Boolean(entry.aiCorrectedIpa),
+          aiCheckedAt: now,
+          correctDaysJson: [],
+          recentErrorDatesJson: [],
+          sentenceSuccessCount: 0,
+          createdAt: now,
+          synonyms: toSynonymItems(entry.synonyms),
+          categories: [
+            {
+              id: state.nextId * 10 + 1,
+              name: entry.term.includes(' ') ? 'сталий вираз' : entry.part_of_speech,
+              type: 'тип',
+            },
+            { id: state.nextId * 10 + 2, name: 'B2', type: 'рівень' },
+          ],
+          card: {
+            due: now,
+            scheduledDays: 0,
+            reps: 0,
+            lapses: 0,
+            state: 0,
+          },
+        };
+        state.words.unshift(word);
+        changed = true;
+      }
+    }
+    state.curatedSeeded = true;
+    changed = true;
+  }
+
+  return changed;
+}
+
+function incrementWordRepetition(
+  state: LocalStoreState,
+  wordId: number | null | undefined,
+  today: string,
+  pointsEarned = 5,
+  countCompletion = true
+): WordItem | null {
+  if (!state.gamification) {
+    state.gamification = createInitialGamificationState(today);
+  }
+  if (countCompletion) {
+    recordExerciseCompletion(state.gamification, today, pointsEarned, 1);
+  }
+  if (!wordId || wordId <= 0) return null;
+  const w = state.words.find((x) => x.id === wordId);
+  if (!w) return null;
+
+  const nextReps = (w.repetitionCount ?? w.card?.reps ?? 0) + 1;
+  w.repetitionCount = nextReps;
+  w.lastReviewedAt = new Date().toISOString();
+  w.priority = nextReps === 0 ? 'high' : nextReps <= 2 ? 'medium' : 'normal';
+  if (w.card) {
+    w.card.reps = Math.max(w.card.reps || 0, nextReps);
+  }
+  return w;
 }
 
 function loadState(): LocalStoreState {
@@ -221,13 +393,16 @@ function loadState(): LocalStoreState {
         const lower = (w.en || '').trim().toLowerCase();
         return !/^english\s+feedback\b/i.test(lower) && !/^hard work vs luck debate/i.test(lower);
       })
-      .map((w) => ({ ...w, readingUk: '' }));
-    if (parsed.words.length !== beforeLen) {
+      .map((w) => normalizeWordMetadata(w));
+    const seededChanged = seedCuratedVocabularyIfNeeded(parsed);
+    if (parsed.words.length !== beforeLen || seededChanged) {
       saveState(parsed);
     }
     return parsed;
   } catch {
-    return createInitialState();
+    const fresh = createInitialState();
+    seedCuratedVocabularyIfNeeded(fresh);
+    return fresh;
   }
 }
 
@@ -242,6 +417,8 @@ function saveState(state: LocalStoreState, skipCloudSync = false) {
 export async function hydrateLocalStoreFromCloud(user: User): Promise<void> {
   const local = loadState();
   const merged = await loadCloudAppState(user, local);
+  merged.words = (merged.words || []).map((w) => normalizeWordMetadata(w));
+  seedCuratedVocabularyIfNeeded(merged);
   saveState(merged, true);
 }
 
@@ -306,12 +483,9 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   const today = getKyivTodayClient();
 
   const buildLocalDailyPack = (): DailyEnglishPack => {
-    const cleanedWords = state.words.map((w) => ({
-      ...w,
-      readingUk: '',
-    }));
+    const cleanedWords = state.words.map((w) => normalizeWordMetadata(w));
     const newWords = cleanedWords.filter(
-      (w) => w.status === 'нове' || (w.card?.reps ?? 0) === 0
+      (w) => (w.repetitionCount ?? w.card?.reps ?? 0) === 0 || w.status === 'нове'
     );
     const newIds = new Set(newWords.map((w) => w.id));
     const reviewWords = cleanedWords.filter((w) => !newIds.has(w.id));
@@ -328,13 +502,20 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
 
   if (path === '/api/me' && method === 'GET') {
     const todayPlan = ensureTodayPlan(state);
+    if (!state.gamification) {
+      state.gamification = createInitialGamificationState(today);
+    }
+    recordDailyLogin(state.gamification, today);
+    const gamification = buildGamificationSummary(state.gamification, state.words, today);
     saveState(state);
+
     const allLessons = buildLessons(state);
     const currentLesson = allLessons.find((l) => !l.completed) || allLessons[0];
     const dueCardsCount = state.words.filter(
       (w) => !w.card?.due || new Date(w.card.due).getTime() <= Date.now()
     ).length;
     const pack = buildLocalDailyPack();
+    const wordOfTheDay = prioritizeWordsForPractice(state.words)[0] || null;
 
     const dash: DashboardResponse = {
       user: state.user,
@@ -347,6 +528,8 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         selfDev: state.plans.filter((p) => p.selfDevDone).length,
         screenwriting: state.plans.filter((p) => p.scriptDone).length,
       },
+      gamification,
+      wordOfTheDay,
       dueCardsCount,
       accuracy7d: 90,
       adaptive: {
@@ -521,114 +704,248 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { ok: true } as T;
   }
 
-  // Words (Manual only)
+  // Words (Manual + Structured Parser + AI Verification)
   if (path === '/api/words' && method === 'GET') {
-    return state.words.map((w) => ({
-      ...w,
-      readingUk: '',
-    })) as T;
+    return state.words.map((w) => normalizeWordMetadata(w)) as T;
   }
   if (path === '/api/words/preview' && method === 'POST') {
-    const en = String(body.en || '').trim();
-    let ipa = '';
-    let partOfSpeech = '';
-    let audioUrl = '';
-    try {
-      const r = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(en)}`);
-      if (r.ok) {
-        const json = (await r.json()) as Array<{
-          phonetic?: string;
-          phonetics?: Array<{ text?: string; audio?: string }>;
-          meanings?: Array<{ partOfSpeech?: string }>;
-        }>;
-        const first = json[0];
-        ipa = first?.phonetic || first?.phonetics?.find((p) => p.text)?.text || '';
-        audioUrl = first?.phonetics?.find((p) => p.audio)?.audio || '';
-        partOfSpeech = first?.meanings?.[0]?.partOfSpeech || '';
-      }
-    } catch {
-      // offline fallback
-    }
+    const en = normalizeSpaces(String(body.en || ''));
+    const uk = normalizeSpaces(String(body.uk || ''));
+    const pos = normalizeSpaces(String(body.partOfSpeech || ''));
+    const tempWord: WordItem = {
+      id: 0,
+      en,
+      uk: uk || en,
+      whereFound: null,
+      ipa: null,
+      readingUk: '',
+      audioUrl: null,
+      partOfSpeech: pos || null,
+      examplesJson: [],
+      collocationsJson: [],
+      antonymsJson: [],
+      similarMistakesJson: [],
+      zipfScore: 4.2,
+      frequencyLabel: 'Часто',
+      isNgsl: false,
+      spokenUsage: 'часто',
+      isAiEstimated: false,
+      isIpaAiGenerated: false,
+      needsReview: false,
+      register: 'нейтральне',
+      dataSource: 'manual',
+      status: 'нове',
+      repetitionCount: 0,
+      priority: 'high',
+      lastReviewedAt: null,
+      aiVerified: false,
+      aiCorrectedIpa: false,
+      aiCheckedAt: null,
+      correctDaysJson: [],
+      recentErrorDatesJson: [],
+      sentenceSuccessCount: 0,
+      createdAt: new Date().toISOString(),
+      synonyms: [],
+      categories: [],
+    };
+    const verification = await verifyWordWithLinguisticAI(tempWord);
+    const enriched = verification.word;
+    const dup = findDuplicateByTermAndPos(state.words, en, enriched.partOfSpeech || pos);
     return {
-      duplicate: state.words.find((w) => w.en.toLowerCase() === en.toLowerCase()) || null,
+      duplicate: dup || null,
       preview: {
         enNormalized: en,
         spellingWarning: null,
         translationMatch: true,
         suggestedTranslationUk: null,
-        ipa,
+        ipa: enriched.ipa || '',
         readingUk: '',
-        audioUrl,
+        audioUrl: enriched.audioUrl || '',
         isIpaAiGenerated: false,
-        partOfSpeech,
-        examples: [],
-        collocations: [],
+        partOfSpeech: enriched.partOfSpeech || '',
+        examples: enriched.examplesJson || [],
+        collocations: enriched.collocationsJson || [],
         similarMistakes: [],
         zipfScore: 4.2,
-        frequencyLabel: 'Інколи',
+        frequencyLabel: 'Часто',
         isNgsl: false,
-        spokenUsage: 'інколи',
+        spokenUsage: 'часто',
         isAiEstimated: false,
         register: 'нейтральне',
-        dataSource: ipa ? 'free_dictionary' : 'manual',
-        suggestedCategories: [{ name: en.includes(' ') ? 'сталий вираз' : 'B2–C1', type: en.includes(' ') ? 'тип' : 'рівень' }],
-        synonyms: [],
-        antonyms: [],
+        dataSource: verification.verified ? 'ai_verified' : 'manual',
+        suggestedCategories: [
+          {
+            name: en.includes(' ') ? 'сталий вираз' : enriched.partOfSpeech || 'B2–C1',
+            type: en.includes(' ') ? 'тип' : 'рівень',
+          },
+        ],
+        synonyms: enriched.synonyms || [],
+        antonyms: enriched.antonymsJson || [],
+        aiVerified: verification.verified,
+        aiCorrectedIpa: verification.correctedIpa,
+        needsReview: verification.needsReview,
       },
     } as T;
   }
   if (path === '/api/words' && method === 'POST') {
-    const en = String(body.en || '').trim();
-    const uk = String(body.uk || '').trim();
-    const dup = state.words.find((w) => w.en.toLowerCase() === en.toLowerCase());
-    if (dup && !body.allowAppendMeaning) {
-      throw new Error(`Слово «${dup.en}» вже є у словнику.`);
+    const en = normalizeSpaces(String(body.en || ''));
+    const uk = normalizeSpaces(String(body.uk || ''));
+    const partOfSpeech = body.partOfSpeech ? normalizeSpaces(String(body.partOfSpeech)) : '';
+    const dup = findDuplicateByTermAndPos(state.words, en, partOfSpeech);
+    if (dup && !body.allowAppendMeaning && !body.mergeMissing) {
+      throw new Error(`Слово «${dup.en}» (${dup.partOfSpeech || 'без част. мови'}) вже є у словнику.`);
     }
-    if (dup && body.allowAppendMeaning) {
-      dup.uk = `${dup.uk}; ${uk}`;
+    if (dup) {
+      mergeMissingFieldsIntoWord(dup, {
+        term: en,
+        translation: uk,
+        ipa: normalizeIpa(body.ipa),
+        partOfSpeech,
+        synonyms: Array.isArray(body.synonyms)
+          ? body.synonyms.map((s: { synonymEn?: string } | string) =>
+              typeof s === 'string' ? s : s.synonymEn || ''
+            )
+          : [],
+        antonyms: Array.isArray(body.antonyms) ? body.antonyms : [],
+        usage: String(body.usageUk || ''),
+      });
+      if (body.allowAppendMeaning && uk && !dup.uk.toLowerCase().includes(uk.toLowerCase())) {
+        dup.uk = `${dup.uk}; ${uk}`;
+      }
       saveState(state);
       return dup as T;
     }
-    const created: WordItem = {
+
+    const now = new Date().toISOString();
+    const baseWord: WordItem = {
       id: ++state.nextId,
       en,
       uk,
       whereFound: body.whereFound || null,
-      ipa: body.ipa || null,
+      ipa: normalizeIpa(body.ipa) || null,
       readingUk: '',
       audioUrl: body.audioUrl || null,
-      partOfSpeech: body.partOfSpeech || null,
+      partOfSpeech: partOfSpeech || null,
+      usageUk: body.usageUk || null,
       examplesJson: Array.isArray(body.examples) ? body.examples : [],
       collocationsJson: Array.isArray(body.collocations) ? body.collocations : [],
       antonymsJson: Array.isArray(body.antonyms) ? body.antonyms : [],
       similarMistakesJson: Array.isArray(body.similarMistakes) ? body.similarMistakes : [],
       zipfScore: body.zipfScore ?? null,
-      frequencyLabel: body.frequencyLabel || 'Інколи',
+      frequencyLabel: body.frequencyLabel || 'Часто',
       isNgsl: Boolean(body.isNgsl),
-      spokenUsage: body.spokenUsage || 'інколи',
+      spokenUsage: body.spokenUsage || 'часто',
       isAiEstimated: false,
       isIpaAiGenerated: false,
-      needsReview: false,
+      needsReview: Boolean(body.needsReview),
       register: body.register || 'нейтральне',
       dataSource: body.dataSource || 'manual',
       status: 'нове',
+      repetitionCount: 0,
+      priority: 'high',
+      lastReviewedAt: null,
+      aiVerified: Boolean(body.aiVerified),
+      aiCorrectedIpa: Boolean(body.aiCorrectedIpa),
+      aiCheckedAt: body.aiVerified ? now : null,
       correctDaysJson: [],
       recentErrorDatesJson: [],
       sentenceSuccessCount: 0,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
       synonyms: Array.isArray(body.synonyms) ? body.synonyms : [],
       categories: Array.isArray(body.categories) ? body.categories : [],
       card: {
-        due: new Date().toISOString(),
+        due: now,
         scheduledDays: 0,
         reps: 0,
         lapses: 0,
         state: 0,
       },
     };
-    state.words.unshift(created);
+    const finalWord =
+      body.autoVerify === false
+        ? baseWord
+        : (await verifyWordWithLinguisticAI(baseWord)).word;
+    state.words.unshift(finalWord);
     saveState(state);
-    return created as T;
+    return finalWord as T;
+  }
+  if (path === '/api/words/parse-import' && method === 'POST') {
+    const rawInput = String(body.input || '');
+    const entries = parseWordBatchInput(rawInput);
+    if (entries.length === 0) {
+      throw new Error(
+        'Не вдалося розпізнати жодного запису. Формат: [вираз] — [переклад] — [IPA] — [частина мови] — Синоніми: [...] — Антоніми: [...] — Вживання: [...]'
+      );
+    }
+
+    let addedCount = 0;
+    let updatedCount = 0;
+    let verifiedCount = 0;
+    let queuedCount = 0;
+    let needsReviewCount = 0;
+    const processedWords: WordItem[] = [];
+
+    for (const entry of entries) {
+      const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.partOfSpeech);
+      if (dup) {
+        const updatedMissing = mergeMissingFieldsIntoWord(dup, entry);
+        if (!dup.aiVerified) {
+          const check = await verifyWordWithLinguisticAI(dup);
+          Object.assign(dup, check.word);
+          if (check.verified) verifiedCount += 1;
+          else queuedCount += 1;
+          if (check.needsReview) needsReviewCount += 1;
+        }
+        if (updatedMissing) updatedCount += 1;
+        processedWords.push(dup);
+        continue;
+      }
+
+      const fresh = buildWordItemFromParsedEntry(entry, ++state.nextId, 'parsed_import');
+      const check = await verifyWordWithLinguisticAI(fresh);
+      if (check.verified) verifiedCount += 1;
+      else queuedCount += 1;
+      if (check.needsReview) needsReviewCount += 1;
+
+      state.words.unshift(check.word);
+      processedWords.push(check.word);
+      addedCount += 1;
+    }
+
+    saveState(state);
+    return {
+      addedCount,
+      updatedCount,
+      verifiedCount,
+      queuedCount,
+      needsReviewCount,
+      words: processedWords,
+    } as T;
+  }
+  if (path === '/api/words/verify-queue' && method === 'POST') {
+    const queue = state.words.filter((w) => !w.aiVerified).slice(0, 20);
+    let verifiedCount = 0;
+    for (const w of queue) {
+      const check = await verifyWordWithLinguisticAI(w);
+      Object.assign(w, check.word);
+      if (check.verified) verifiedCount += 1;
+    }
+    saveState(state);
+    const remainingQueueCount = state.words.filter((w) => !w.aiVerified).length;
+    return {
+      processedCount: queue.length,
+      verifiedCount,
+      remainingQueueCount,
+    } as T;
+  }
+  if (path.startsWith('/api/words/') && path.endsWith('/verify-ai') && method === 'POST') {
+    const id = Number(path.split('/')[3]);
+    const idx = state.words.findIndex((w) => w.id === id);
+    if (idx === -1) throw new Error('Слово не знайдено');
+    const expanded = await expandWordCardData(state.words[idx]);
+    state.words[idx] = expanded;
+    saveState(state);
+    return { word: expanded } as T;
   }
   if (path === '/api/words/import-csv' && method === 'POST') {
     const csvText = String(body.csv || '');
@@ -738,6 +1055,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
     }
     w.status = rating === 1 ? 'не знаю' : rating >= 3 ? 'вивчила' : 'вчу';
+    incrementWordRepetition(state, wordId, today, rating === 1 ? 2 : 5, true);
     saveState(state);
     return { card: w.card, word: w } as T;
   }
@@ -780,110 +1098,104 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
             w.needsReview = false;
           }
         }
-        saveState(state);
       }
+      incrementWordRepetition(state, wordId, today, isCorrect ? 5 : 2, true);
+      saveState(state);
     }
     return { ok: true } as T;
   }
 
   if (path === '/api/exercises/generate-passage' && method === 'POST') {
-    const pack = buildLocalDailyPack();
-    const sample = [...pack.newWords.slice(0, 3), ...pack.reviewWords.slice(0, 3)];
-    const hintStr = sample.map((w) => `${w.en} (${w.uk})`).join(', ');
-    if (body.direction === 'en_to_uk') {
-      return {
-        titleEn: 'Daily Argument & Subtext',
-        textEn:
-          'Although she had anticipated resistance before the meeting began, she now realizes how smoothly the conversation unfolds when every point rests on clear evidence.',
-      } as T;
-    }
-    return {
-      titleUk: 'Мікс часів та слова зі словника',
-      textUk: `Хоча ще місяць тому ми сумнівалися, чи зміниться наш підхід до складних розмов, сьогодні стає очевидно, наскільки впевненіше ми звучатимемо, якщо будемо звертати увагу на точність прийменників і артиклів.${hintStr ? ` (Обов’язкові слова: ${hintStr})` : ''} Чи замислювалася ти, на чому саме будується переконлива відповідь?`,
-      usedWords: sample.map((w) => w.en),
-      idealEn:
-        'Although a month ago we doubted whether our approach to complex conversations would change, today it is becoming clear how much more confident we will sound if we pay attention to accurate prepositions and articles. Have you wondered what a persuasive answer is actually built on?',
-      notesUk: 'Зверни увагу на узгодження часів і прийменник on у кінці непрямого питання.',
-    } as T;
+    const passage = generateContextualPassage(
+      state.words,
+      String(body.topic || 'щоденні рішення та аргументація'),
+      body.direction === 'en_to_uk' ? 'en_to_uk' : 'uk_to_en',
+      state.tutorFeedbacks?.[0] || null,
+      Number(body.seedOffset || 0)
+    );
+    return passage as T;
   }
 
   if (path === '/api/exercises/check-translation' && method === 'POST') {
     const userTranslation = String(body.userTranslation || '').trim();
-    return {
-      overallSummaryUk: 'Локальна перевірка: порівняй свій варіант з еталоном і перевір прийменники, артиклі та зсув часів.',
-      sentences: [
-        {
-          status: 'blue',
-          original: userTranslation,
-          correction: userTranslation,
-          explanation_uk: 'У статичному режимі детальний AI-розбір працює при підключеному сервері. Перевір порядок слів у питаннях та артиклі.',
-          rule: 'Мікс часів та порядок слів B2→C1',
-          alternatives: [],
-        },
-      ],
-    } as T;
+    const res = evaluatePassageTranslation({
+      sourceText: String(body.sourceText || ''),
+      userTranslation,
+      idealEn: body.idealEn,
+      targetTerms: Array.isArray(body.targetTerms) ? body.targetTerms : [],
+      direction: body.direction === 'en_to_uk' ? 'en_to_uk' : 'uk_to_en',
+    });
+
+    const targetIds: number[] = Array.isArray(body.targetWordIds)
+      ? body.targetWordIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+    if (targetIds.length > 0) {
+      for (const wid of targetIds) {
+        incrementWordRepetition(state, wid, today, 3, false);
+      }
+      if (!state.gamification) state.gamification = createInitialGamificationState(today);
+      recordExerciseCompletion(state.gamification, today, 10, 1);
+      const plan = ensureTodayPlan(state);
+      plan.englishDone = true;
+      saveState(state);
+    } else if (userTranslation) {
+      if (!state.gamification) state.gamification = createInitialGamificationState(today);
+      recordExerciseCompletion(state.gamification, today, 6, 1);
+      saveState(state);
+    }
+    return res as T;
   }
 
   if (path === '/api/exercises/generate-question-drill' && method === 'POST') {
-    const items: QuestionDrillItem[] = [
-      {
-        id: 'lq1',
-        promptUk: 'Чи не здається тобі, що ми обговорюємо цю тему вже понад годину?',
-        hintWords: state.words.slice(0, 2).map((w) => w.en),
-        grammarFocusUk: 'Заперечне питання + Present Perfect Continuous',
-        idealEn: "Don't you think we've been discussing this topic for over an hour?",
-        ruleUk: 'Для тривалої дії дотепер вживаємо Present Perfect Continuous.',
-      },
-      {
-        id: 'lq2',
-        promptUk: 'Чи не підкажеш, на чому саме ґрунтується цей висновок?',
-        hintWords: ['be based on'],
-        grammarFocusUk: 'Непряме питання + прийменник у кінці',
-        idealEn: 'Could you tell me what this conclusion is based on?',
-        ruleUk: 'У непрямому питанні порядок слів прямий, а прийменник on стоїть у кінці.',
-      },
-      {
-        id: 'lq3',
-        promptUk: 'Хто саме запропонував змінити формат до того, як почалася зустріч?',
-        hintWords: ['suggest + -ing'],
-        grammarFocusUk: 'Питання до підмета + Past Perfect',
-        idealEn: 'Who suggested changing the format before the meeting had started?',
-        ruleUk: 'У питанні до підмета (Who suggested...) не ставимо did.',
-      },
-    ];
+    const items = generateSixQuestions(
+      state.words,
+      state.tutorFeedbacks?.[0] || null,
+      Number(body.seedOffset || 0)
+    );
     return { items } as T;
   }
 
   if (path === '/api/exercises/check-question' && method === 'POST') {
     const userAnswer = String(body.userAnswer || '').trim();
     const idealEn = String(body.idealEn || '').trim();
-    const exact = userAnswer.toLowerCase().replace(/[.?!]+$/, '') === idealEn.toLowerCase().replace(/[.?!]+$/, '');
-    const res: SingleTranslationCheckResult = {
-      isCorrect: exact,
-      correctedEn: idealEn,
-      explanationUk: exact
-        ? 'Ідеально! Правильний порядок слів і граматика питання.'
-        : `Правильний переклад: «${idealEn}». Перевір допоміжне дієслово, порядок слів після питального слова та прийменники.`,
-      ruleUk: body.grammarFocusUk || 'Структура англійського запитання',
-      alternatives: [idealEn],
-    };
+    const res = evaluateSingleTranslation({
+      userAnswer,
+      idealEn,
+      grammarFocusUk: body.grammarFocusUk,
+      targetTerms: Array.isArray(body.targetTerms) ? body.targetTerms : [],
+      ruleUk: body.ruleUk,
+    });
+    const targetIds: number[] = Array.isArray(body.targetWordIds)
+      ? body.targetWordIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+    if (targetIds.length > 0) {
+      for (const wid of targetIds) {
+        incrementWordRepetition(state, wid, today, res.isCorrect ? 6 : 2, true);
+      }
+    } else {
+      incrementWordRepetition(state, null, today, res.isCorrect ? 5 : 2, true);
+    }
+    saveState(state);
     return res as T;
   }
 
   if (path === '/api/exercises/generate-phrase-drill' && method === 'POST') {
-    const userPhrases = state.words
+    const prioritized = prioritizeWordsForPractice(state.words);
+    const userPhrases = prioritized
       .filter((w) => w.en.includes(' '))
+      .slice(0, 8)
       .map(
         (w, i): PhraseDrillItem => ({
-          id: `up_${i}`,
+          id: `up_${w.id}_${i}`,
+          wordId: w.id,
           phraseEn: w.en,
           ipa: w.ipa || '',
           readingUk: '',
           meaningUk: w.uk,
-          situationUk: 'Фраза з твого словника / фідбеку репетитора',
+          situationUk: w.usageUk || 'Фраза з твого словника',
           promptUk: `Переклади з цією фразою: «У цьому обговоренні важливо врахувати "${w.uk}"»`,
-          idealEn: `In this discussion, it is important to keep "${w.en}" in mind.`,
-          usageNoteUk: 'Перевір точний прийменник у фразі.',
+          idealEn: w.examplesJson?.[0]?.en || `In this discussion, it is important to use "${w.en}".`,
+          usageNoteUk: w.usageUk || 'Перевір точний прийменник у фразі.',
           fromUserDictionary: true,
         })
       );
@@ -920,16 +1232,17 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path === '/api/exercises/check-phrase' && method === 'POST') {
     const userAnswer = String(body.userAnswer || '').trim();
     const idealEn = String(body.idealEn || '').trim();
-    const exact = userAnswer.toLowerCase().replace(/[.?!]+$/, '') === idealEn.toLowerCase().replace(/[.?!]+$/, '');
-    return {
-      isCorrect: exact,
-      correctedEn: idealEn,
-      explanationUk: exact
-        ? 'Чудово! Фраза вжита природно та точно.'
-        : `Еталонний варіант: «${idealEn}». Перевір, чи збережено точний прийменник і граматичну форму фрази.`,
-      ruleUk: body.phraseEn || 'Сталі фрази та прийменники',
-      alternatives: [idealEn],
-    } as T;
+    const phraseEn = String(body.phraseEn || '').trim();
+    const res = evaluateSingleTranslation({
+      userAnswer,
+      idealEn,
+      targetTerms: phraseEn ? [{ en: phraseEn, uk: '' }] : [],
+      ruleUk: phraseEn || 'Сталі фрази та прийменники',
+    });
+    const wordId = typeof body.wordId === 'number' ? body.wordId : null;
+    incrementWordRepetition(state, wordId, today, res.isCorrect ? 5 : 2, true);
+    saveState(state);
+    return res as T;
   }
 
   if (path === '/api/tutor-feedback' && method === 'GET') {
@@ -1118,9 +1431,30 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return m as T;
   }
   if (path === '/api/progress' && method === 'GET') {
+    if (!state.gamification) {
+      state.gamification = createInitialGamificationState(today);
+    }
+    const gamification = buildGamificationSummary(state.gamification, state.words, today);
+    const zeroReps = state.words.filter((w) => (w.repetitionCount ?? w.card?.reps ?? 0) === 0).length;
+    const lowReps = state.words.filter((w) => {
+      const r = w.repetitionCount ?? w.card?.reps ?? 0;
+      return r >= 1 && r <= 2;
+    }).length;
+    const highReps = state.words.filter((w) => (w.repetitionCount ?? w.card?.reps ?? 0) >= 3).length;
+
     return {
       today,
       plans: state.plans,
+      gamification,
+      repetitionBreakdown: {
+        zero: zeroReps,
+        low: lowReps,
+        mastered: highReps,
+        totalRepetitions: state.words.reduce(
+          (sum, w) => sum + (w.repetitionCount ?? w.card?.reps ?? 0),
+          0
+        ),
+      },
       statusCounts: {
         нове: state.words.filter((w) => w.status === 'нове').length,
         'не знаю': state.words.filter((w) => w.status === 'не знаю').length,
@@ -1278,6 +1612,12 @@ function applyLocalTutorFeedback(
       register: 'нейтральне',
       dataSource: 'tutor_feedback',
       status: 'нове',
+      repetitionCount: 0,
+      priority: 'high',
+      lastReviewedAt: null,
+      aiVerified: false,
+      aiCorrectedIpa: false,
+      aiCheckedAt: null,
       correctDaysJson: [],
       recentErrorDatesJson: [],
       sentenceSuccessCount: 0,

@@ -7,10 +7,14 @@ import {
 import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   Edit3,
+  FilePlus2,
   Plus,
+  RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -76,7 +80,12 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
   const [statusFilter, setStatusFilter] = useState<string>('усі');
   const [topicFilter, setTopicFilter] = useState<string>('усі');
   const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
+  const [repetitionFilter, setRepetitionFilter] = useState<'all' | 'zero' | 'low' | 'mastered'>('all');
+  const [posFilter, setPosFilter] = useState<string>('усі');
+  const [aiFilter, setAiFilter] = useState<'all' | 'verified' | 'queued' | 'needs_review'>('all');
   const [selectedWord, setSelectedWord] = useState<WordItem | null>(null);
+  const [expandingId, setExpandingId] = useState<number | null>(null);
+  const [verifyingQueue, setVerifyingQueue] = useState(false);
 
   // Clear All & Inline Delete Confirmations (no window.confirm)
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -114,10 +123,14 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
   const [editWordCats, setEditWordCats] = useState<Array<{ name: string; type: 'тема' | 'тип' | 'рівень' | 'ситуація' }>>([]);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // CSV Import modal
+  // CSV & Structured Format Import modals
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState('');
   const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
+  const [showStructuredImport, setShowStructuredImport] = useState(false);
+  const [structuredText, setStructuredText] = useState('');
+  const [structuredImporting, setStructuredImporting] = useState(false);
+  const [structuredFeedback, setStructuredFeedback] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   const loadWords = async () => {
@@ -355,6 +368,94 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     }
   };
 
+  const handleStructuredImport = async () => {
+    if (!structuredText.trim()) return;
+    setStructuredImporting(true);
+    setStructuredFeedback(null);
+    try {
+      const res = await apiFetch<{
+        addedCount: number;
+        updatedCount: number;
+        verifiedCount: number;
+        queuedCount: number;
+        needsReviewCount: number;
+      }>('/api/words/parse-import', {
+        method: 'POST',
+        body: JSON.stringify({ input: structuredText }),
+      });
+      setStructuredFeedback(
+        `Додано нових: ${res.addedCount} · Оновлено відсутні поля: ${res.updatedCount} · AI перевірено: ${res.verifiedCount}${
+          res.queuedCount > 0 ? ` · У черзі AI: ${res.queuedCount}` : ''
+        }${res.needsReviewCount > 0 ? ` · Потребує перевірки: ${res.needsReviewCount}` : ''}`
+      );
+      setStructuredText('');
+      await loadWords();
+      onWordsChanged?.();
+    } catch (err: unknown) {
+      setStructuredFeedback(err instanceof Error ? err.message : 'Помилка розбору формату');
+    } finally {
+      setStructuredImporting(false);
+    }
+  };
+
+  const handleExpandCard = async (word: WordItem) => {
+    setExpandingId(word.id);
+    setActionFeedback(null);
+    try {
+      const res = await apiFetch<{ word: WordItem }>(`/api/words/${word.id}/verify-ai`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setSelectedWord(res.word);
+      setWordsList((prev) => prev.map((w) => (w.id === res.word.id ? res.word : w)));
+      setActionFeedback(
+        res.word.aiCorrectedIpa
+          ? `Картку «${res.word.en}» розширено та оновлено виправлену IPA.`
+          : `Картку «${res.word.en}» розширено: синоніми, антоніми, приклади та словосполучення оновлено.`
+      );
+      onWordsChanged?.();
+    } catch (err: unknown) {
+      setActionFeedback(err instanceof Error ? err.message : 'Не вдалося розширити картку');
+    } finally {
+      setExpandingId(null);
+    }
+  };
+
+  const handleVerifyAiQueue = async () => {
+    setVerifyingQueue(true);
+    setActionFeedback(null);
+    try {
+      const res = await apiFetch<{
+        processedCount: number;
+        verifiedCount: number;
+        remainingQueueCount: number;
+      }>('/api/words/verify-queue', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setActionFeedback(
+        `Опрацьовано чергу: ${res.processedCount} · Підтверджено AI: ${res.verifiedCount} · Залишилось у черзі: ${res.remainingQueueCount}`
+      );
+      await loadWords();
+      onWordsChanged?.();
+    } finally {
+      setVerifyingQueue(false);
+    }
+  };
+
+  const uniquePartsOfSpeech = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of wordsList) {
+      if (w.partOfSpeech?.trim()) set.add(w.partOfSpeech.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [wordsList]);
+
+  const aiQueueCount = useMemo(
+    () => wordsList.filter((w) => !w.aiVerified).length,
+    [wordsList]
+  );
+
   const filtered = useMemo(() => {
     return wordsList.filter((w) => {
       const q = search.trim().toLowerCase();
@@ -362,6 +463,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
         !q ||
         w.en.toLowerCase().includes(q) ||
         w.uk.toLowerCase().includes(q) ||
+        (w.usageUk || '').toLowerCase().includes(q) ||
         (w.whereFound || '').toLowerCase().includes(q);
       const matchStatus =
         statusFilter === 'усі' ||
@@ -372,9 +474,40 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
       const matchPracticeCat =
         categoryFilter === 'all' ||
         getWordPracticeCategories(w).includes(categoryFilter);
-      return matchQuery && matchStatus && matchTopic && matchPracticeCat;
+      const reps = w.repetitionCount ?? w.card?.reps ?? 0;
+      const matchRepetition =
+        repetitionFilter === 'all' ||
+        (repetitionFilter === 'zero' && reps === 0) ||
+        (repetitionFilter === 'low' && reps >= 1 && reps <= 2) ||
+        (repetitionFilter === 'mastered' && reps >= 3);
+      const matchPos =
+        posFilter === 'усі' ||
+        (w.partOfSpeech || '').trim().toLowerCase() === posFilter.toLowerCase();
+      const matchAi =
+        aiFilter === 'all' ||
+        (aiFilter === 'verified' && Boolean(w.aiVerified)) ||
+        (aiFilter === 'queued' && !w.aiVerified) ||
+        (aiFilter === 'needs_review' && Boolean(w.needsReview));
+      return (
+        matchQuery &&
+        matchStatus &&
+        matchTopic &&
+        matchPracticeCat &&
+        matchRepetition &&
+        matchPos &&
+        matchAi
+      );
     });
-  }, [wordsList, search, statusFilter, topicFilter, categoryFilter]);
+  }, [
+    wordsList,
+    search,
+    statusFilter,
+    topicFilter,
+    categoryFilter,
+    repetitionFilter,
+    posFilter,
+    aiFilter,
+  ]);
 
   const toggleCat = (
     list: Array<{ name: string; type: 'тема' | 'тип' | 'рівень' | 'ситуація' }>,
@@ -410,6 +543,23 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               <Plus className="h-4 w-4" />
               Додати слово / вираз
             </button>
+            <button
+              onClick={() => setShowStructuredImport(true)}
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-700/70 bg-emerald-950/30 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60 whitespace-nowrap shrink-0"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              Імпорт формату / JSON
+            </button>
+            {aiQueueCount > 0 && (
+              <button
+                onClick={handleVerifyAiQueue}
+                disabled={verifyingQueue}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-amber-700/70 bg-amber-950/30 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-950/50 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${verifyingQueue ? 'animate-spin' : ''}`} />
+                {verifyingQueue ? 'Перевірка...' : `Перевірити чергу AI (${aiQueueCount})`}
+              </button>
+            )}
             <button
               onClick={handleExportCsv}
               className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
@@ -462,7 +612,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
           </div>
         )}
 
-        {/* Search & Status Filters */}
+        {/* Search & Filters */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -470,49 +620,91 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Пошук за словом, фразою, перекладом або джерелом..."
+              placeholder="Пошук за словом, фразою, перекладом або контекстом вживання..."
               className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-10 pr-4 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-800/80 p-1">
-            {['усі', ...STATUSES, 'перевірити'].map((st) => (
-              <button
-                key={st}
-                onClick={() => setStatusFilter(st)}
-                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                  statusFilter === st
-                    ? 'bg-slate-900 text-slate-100 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={repetitionFilter}
+              onChange={(e) => setRepetitionFilter(e.target.value as 'all' | 'zero' | 'low' | 'mastered')}
+              aria-label="Фільтр за повтореннями"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-200"
+            >
+              <option value="all">Повторення: усі</option>
+              <option value="zero">0 повторень (пріоритет)</option>
+              <option value="low">1–2 повторення</option>
+              <option value="mastered">3+ повторень</option>
+            </select>
 
-          <select
-            value={topicFilter}
-            onChange={(e) => setTopicFilter(e.target.value)}
-            className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm text-slate-200"
-          >
-            <option value="усі">Усі теми / теги</option>
-            {TOPICS.map((t) => (
-              <option key={t} value={t}>
-                Тема: {t}
-              </option>
-            ))}
-            {TYPES.map((t) => (
-              <option key={t} value={t}>
-                Тип: {t}
-              </option>
-            ))}
-            {LEVELS.map((l) => (
-              <option key={l} value={l}>
-                Рівень: {l}
-              </option>
-            ))}
-          </select>
+            <select
+              value={posFilter}
+              onChange={(e) => setPosFilter(e.target.value)}
+              aria-label="Фільтр за частиною мови"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-200"
+            >
+              <option value="усі">Частина мови: усі</option>
+              {uniquePartsOfSpeech.map((pos) => (
+                <option key={pos} value={pos}>
+                  {pos}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={aiFilter}
+              onChange={(e) => setAiFilter(e.target.value as 'all' | 'verified' | 'queued' | 'needs_review')}
+              aria-label="Фільтр за AI перевіркою"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-200"
+            >
+              <option value="all">Перевірка AI: усі</option>
+              <option value="verified">AI перевірено</option>
+              <option value="queued">Черга на AI перевірку</option>
+              <option value="needs_review">Потребує уваги</option>
+            </select>
+
+            <select
+              value={topicFilter}
+              onChange={(e) => setTopicFilter(e.target.value)}
+              aria-label="Фільтр за темою"
+              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-200"
+            >
+              <option value="усі">Усі теми / теги</option>
+              {TOPICS.map((t) => (
+                <option key={t} value={t}>
+                  Тема: {t}
+                </option>
+              ))}
+              {TYPES.map((t) => (
+                <option key={t} value={t}>
+                  Тип: {t}
+                </option>
+              ))}
+              {LEVELS.map((l) => (
+                <option key={l} value={l}>
+                  Рівень: {l}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Status Chips */}
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-800/80 p-1">
+          {['усі', ...STATUSES, 'перевірити'].map((st) => (
+            <button
+              key={st}
+              onClick={() => setStatusFilter(st)}
+              className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+                statusFilter === st
+                  ? 'bg-slate-900 text-slate-100 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
         </div>
 
         {/* Category Filter Strip (Phrases, Phrasal Verbs, Verbs, Nouns, Adjectives, Frequent) */}
@@ -577,10 +769,11 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                       <p className="mt-1.5 text-sm text-slate-300 leading-snug break-words">
                         {w.uk}
                       </p>
-                      <p className="mt-1 text-xs text-slate-400">
+                      <p className="mt-1 text-xs text-slate-400 tabular-nums">
                         {w.partOfSpeech ? `${w.partOfSpeech} · ` : ''}
-                        {w.frequencyLabel} · {w.register} · стан: {w.status}
-                        {w.needsReview ? ' · перевірити переклад' : ''}
+                        Повторень: {w.repetitionCount ?? w.card?.reps ?? 0} ·{' '}
+                        {w.aiVerified ? 'AI ✓' : 'У черзі AI'}
+                        {w.needsReview ? ' · перевірити' : ''}
                       </p>
                     </button>
 
@@ -644,44 +837,45 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
           )}
         </div>
 
-        {/* Selected Word Full Card */}
+        {/* Selected Word Full Card (Two-Column Front / Back) */}
         <div className="lg:col-span-6">
           {selectedWord ? (
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <h2 className="text-2xl font-bold text-slate-50 break-words">
-                      {selectedWord.en}
-                    </h2>
-                    <button
-                      onClick={() =>
-                        speakEnglishWord(selectedWord.en, accent, selectedWord.audioUrl)
-                      }
-                      className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800"
-                      aria-label="Прослухати вимову"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <p className="mt-1.5 font-mono-script text-sm text-emerald-400">
-                    {selectedWord.ipa || 'IPA не вказано'}
-                    {selectedWord.isIpaAiGenerated && ' (згенеровано, перевірте)'}
-                    {selectedWord.partOfSpeech && (
-                      <span className="font-sans text-xs text-slate-400">
-                        {' '}· {selectedWord.partOfSpeech}
-                      </span>
-                    )}
-                  </p>
-                  <p className="mt-2.5 text-lg font-medium text-slate-100 leading-snug">
-                    {selectedWord.uk}
-                  </p>
+              {/* Top Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2 text-xs tabular-nums">
+                  <span className="font-semibold text-emerald-400">
+                    Повторень: {selectedWord.repetitionCount ?? selectedWord.card?.reps ?? 0}
+                  </span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-slate-300">
+                    Пріоритет:{' '}
+                    {(selectedWord.repetitionCount ?? 0) === 0
+                      ? 'високий'
+                      : (selectedWord.repetitionCount ?? 0) <= 2
+                        ? 'середній'
+                        : 'звичайний'}
+                  </span>
+                  {selectedWord.aiVerified && (
+                    <span className="inline-flex items-center gap-1 text-emerald-400">
+                      · <CheckCircle2 className="h-3.5 w-3.5" /> AI перевірено
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleExpandCard(selectedWord)}
+                    disabled={expandingId === selectedWord.id}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {expandingId === selectedWord.id ? 'Оновлюю...' : 'Розширити картку'}
+                  </button>
                   <button
                     onClick={() => openEditModal(selectedWord)}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800"
                     aria-label="Редагувати"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -691,7 +885,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                     onClick={() =>
                       setConfirmDeleteId(confirmDeleteId === selectedWord.id ? null : selectedWord.id)
                     }
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-700 text-rose-400 hover:bg-rose-950/50"
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-700 text-rose-400 hover:bg-rose-950/50"
                     aria-label="Видалити"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -721,26 +915,87 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                 </div>
               )}
 
-              {/* Frequency & Register Metadata */}
-              <div className="border-t border-slate-800 pt-4 text-xs leading-relaxed text-slate-300 space-y-1">
-                <p>
-                  Частотність: <strong className="text-slate-100">{selectedWord.frequencyLabel}</strong>
-                  {selectedWord.zipfScore ? ` (Zipf ${selectedWord.zipfScore})` : ''}
-                  {selectedWord.isAiEstimated && ' · орієнтовно'}
-                  {selectedWord.isNgsl && ' · базове слово (NGSL 1.2)'}
-                </p>
-                <p>
-                  У розмові: <strong className="text-slate-100">{selectedWord.spokenUsage}</strong> · Регістр:{' '}
-                  <strong className="text-slate-100">{selectedWord.register}</strong> · Стан:{' '}
-                  <strong className="text-slate-100">{selectedWord.status}</strong>
-                </p>
-                {selectedWord.whereFound && <p>Де зустріла: {selectedWord.whereFound}</p>}
-                {selectedWord.categories && selectedWord.categories.length > 0 && (
-                  <p>
-                    Категорії:{' '}
-                    {selectedWord.categories.map((c) => `${c.name} (${c.type})`).join(' · ')}
+              {/* Two-Column Word Card Layout: Front (Left) + Back (Right) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Front Side */}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Лицьова сторона
+                    </span>
+                    <button
+                      onClick={() =>
+                        speakEnglishWord(selectedWord.en, accent, selectedWord.audioUrl)
+                      }
+                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800"
+                      aria-label="Прослухати вимову"
+                    >
+                      <Volume2 className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div>
+                    <h2 className="text-2xl font-bold text-slate-50 break-words">
+                      {selectedWord.en}
+                    </h2>
+                    <p className="mt-1.5 font-mono-script text-sm text-emerald-400">
+                      {selectedWord.ipa || 'IPA не вказано'}
+                      {selectedWord.aiCorrectedIpa && ' (виправлено AI)'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Частина мови:{' '}
+                      <strong className="text-slate-200">
+                        {selectedWord.partOfSpeech || 'не вказано'}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800/80 text-xs text-slate-400 space-y-1">
+                    <p>
+                      Стан: <strong className="text-slate-200">{selectedWord.status}</strong> · Регістр:{' '}
+                      <strong className="text-slate-200">{selectedWord.register}</strong>
+                    </p>
+                    {selectedWord.whereFound && <p>Джерело: {selectedWord.whereFound}</p>}
+                  </div>
+                </div>
+
+                {/* Back Side */}
+                <div className="rounded-xl border border-emerald-900/50 bg-slate-950/70 p-4 space-y-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 block">
+                    Зворотна сторона
+                  </span>
+
+                  <p className="text-lg font-bold text-slate-50 leading-snug">
+                    {selectedWord.uk}
                   </p>
-                )}
+
+                  {selectedWord.usageUk && (
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      <strong className="text-slate-200">Вживання:</strong> {selectedWord.usageUk}
+                    </p>
+                  )}
+
+                  {selectedWord.synonyms && selectedWord.synonyms.length > 0 && (
+                    <p className="text-xs text-slate-300">
+                      <strong className="text-slate-200">Синоніми:</strong>{' '}
+                      {selectedWord.synonyms.map((s) => s.synonymEn).join(', ')}
+                    </p>
+                  )}
+
+                  {selectedWord.antonymsJson && selectedWord.antonymsJson.length > 0 && (
+                    <p className="text-xs text-slate-300">
+                      <strong className="text-slate-200">Антоніми:</strong>{' '}
+                      {selectedWord.antonymsJson.join(', ')}
+                    </p>
+                  )}
+
+                  {selectedWord.collocationsJson && selectedWord.collocationsJson.length > 0 && (
+                    <p className="text-xs text-slate-300">
+                      <strong className="text-slate-200">Словосполучення:</strong>{' '}
+                      {selectedWord.collocationsJson.join(' · ')}
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Examples */}
@@ -758,49 +1013,20 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                 </div>
               )}
 
-              {/* Collocations, Antonyms & Similar Mistakes */}
-              {((selectedWord.collocationsJson?.length ?? 0) > 0 ||
-                (selectedWord.antonymsJson?.length ?? 0) > 0 ||
-                (selectedWord.similarMistakesJson?.length ?? 0) > 0) && (
-                <div className="border-t border-slate-800 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-                  {selectedWord.collocationsJson && selectedWord.collocationsJson.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-semibold text-slate-400">Типові словосполучення</h3>
-                      <p className="mt-1.5 text-slate-300">
-                        {selectedWord.collocationsJson.join(' · ')}
-                      </p>
-                    </div>
-                  )}
-                  {selectedWord.antonymsJson && selectedWord.antonymsJson.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-semibold text-slate-400">Антоніми</h3>
-                      <p className="mt-1.5 text-slate-300">
-                        {selectedWord.antonymsJson.join(' · ')}
-                      </p>
-                    </div>
-                  )}
-                  {selectedWord.similarMistakesJson && selectedWord.similarMistakesJson.length > 0 && (
-                    <div>
-                      <h3 className="text-xs font-semibold text-slate-400">Схожі помилки / плутанина</h3>
-                      <p className="mt-1.5 text-slate-300">
-                        {selectedWord.similarMistakesJson.join(' · ')}
-                      </p>
-                    </div>
-                  )}
-                </div>
+              {actionFeedback && (
+                <p className="text-xs font-medium text-emerald-400">{actionFeedback}</p>
               )}
 
               {/* Synonyms Table */}
               {selectedWord.synonyms && selectedWord.synonyms.length > 0 && (
                 <div className="border-t border-slate-800 pt-4">
-                  <h3 className="text-xs font-semibold text-slate-400">Синоніми та відтінки значення</h3>
+                  <h3 className="text-xs font-semibold text-slate-400">Синоніми та швидке додавання</h3>
                   <div className="mt-2.5 overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-800 text-slate-400">
                           <th className="py-2 pr-3 font-medium">Синонім</th>
                           <th className="py-2 pr-3 font-medium">Переклад</th>
-                          <th className="py-2 pr-3 font-medium">Як часто</th>
                           <th className="py-2 pr-3 font-medium">Коли вживати</th>
                           <th className="py-2 font-medium">Дія</th>
                         </tr>
@@ -809,8 +1035,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                         {selectedWord.synonyms.map((s, idx) => (
                           <tr key={idx}>
                             <td className="py-2.5 pr-3 font-semibold text-slate-100">{s.synonymEn}</td>
-                            <td className="py-2.5 pr-3 text-slate-300">{s.translationUk}</td>
-                            <td className="py-2.5 pr-3 text-slate-400">{s.frequencyLabel}</td>
+                            <td className="py-2.5 pr-3 text-slate-300">{s.translationUk || '—'}</td>
                             <td className="py-2.5 pr-3 text-slate-400">{s.nuanceUk}</td>
                             <td className="py-2.5">
                               <button
@@ -825,15 +1050,12 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                       </tbody>
                     </table>
                   </div>
-                  {actionFeedback && (
-                    <p className="mt-2.5 text-xs font-medium text-emerald-400">{actionFeedback}</p>
-                  )}
                 </div>
               )}
             </div>
           ) : (
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
-              Виберіть слово чи вираз ліворуч, щоб побачити англійську IPA-транскрипцію, частотність, приклади та синоніми.
+              Виберіть слово чи вираз ліворуч, щоб побачити двоколонкову картку (лицьова й зворотна сторони), IPA, приклади та синоніми.
             </div>
           )}
         </div>
@@ -1280,6 +1502,54 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               className="w-full min-h-[44px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-600"
             >
               Імпортувати
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Structured Format & JSON Auto-Import Modal */}
+      {showStructuredImport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-100">
+                Швидкий імпорт слів (автоматичне додавання й перевірка AI)
+              </h2>
+              <button
+                onClick={() => setShowStructuredImport(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Встав рядки у форматі:<br />
+              <code className="text-emerald-300">
+                [вираз] — [переклад] — [транскрипція IPA] — [частина мови] — Синоніми: [...] — Антоніми: [...] — Вживання: [...]
+              </code>
+              <br />
+              або JSON-масив. Нові слова додаються одразу з пріоритетом, а для дублікатів оновлюються лише відсутні поля.
+            </p>
+            <textarea
+              rows={8}
+              value={structuredText}
+              onChange={(e) => setStructuredText(e.target.value)}
+              placeholder={
+                'a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Синоніми: [protection against, safeguard] — Антоніми: [exposure, risk] — Вживання: у фінансах та ризик-менеджменті'
+              }
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 font-mono-script text-xs text-slate-100"
+            />
+            {structuredFeedback && (
+              <p className="rounded-xl border border-emerald-900 bg-emerald-950/40 px-3.5 py-2.5 text-xs font-medium text-emerald-300">
+                {structuredFeedback}
+              </p>
+            )}
+            <button
+              onClick={handleStructuredImport}
+              disabled={structuredImporting}
+              className="w-full min-h-[46px] rounded-xl bg-emerald-700 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+            >
+              {structuredImporting ? 'Розбір і перевірка AI...' : 'Розібрати й додати в словник'}
             </button>
           </div>
         </div>

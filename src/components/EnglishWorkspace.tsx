@@ -319,13 +319,17 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [matchSelectedEn, setMatchSelectedEn] = useState<number | null>(null);
   const [matchedIds, setMatchedIds] = useState<number[]>([]);
   const [matchErrorId, setMatchErrorId] = useState<number | null>(null);
+  const [expandingFlipCard, setExpandingFlipCard] = useState(false);
 
   // Translation: Passage UK->EN & Questions UK->EN
   const [transDirection, setTransDirection] = useState<'uk_to_en' | 'en_to_uk'>('uk_to_en');
-  const [transTopic, setTransTopic] = useState('мікс часів, дебати та правила з фідбеку');
+  const [transTopic, setTransTopic] = useState('щоденні рішення, аргументація та діалог');
   const [sourceText, setSourceText] = useState('');
+  const [passageSeed, setPassageSeed] = useState(0);
   const [passageMeta, setPassageMeta] = useState<{
     usedWords: string[];
+    targetWordIds?: number[];
+    targetTerms?: Array<{ id: number; en: string; uk: string; exampleEn?: string }>;
     idealEn?: string;
     notesUk?: string;
   } | null>(null);
@@ -336,12 +340,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [transResult, setTransResult] = useState<{
     overallSummaryUk: string;
     sentences: SentenceCheckItem[];
+    usedTargetTerms?: string[];
+    missingTargetTerms?: string[];
   } | null>(null);
   const [disagreeOpenIdx, setDisagreeOpenIdx] = useState<number | null>(null);
   const [disagreeReason, setDisagreeReason] = useState('');
 
-  // Question Drills
+  // Question Drills (6 questions)
   const [questionItems, setQuestionItems] = useState<QuestionDrillItem[]>([]);
+  const [questionSeed, setQuestionSeed] = useState(0);
   const [questionLoading, setQuestionLoading] = useState(false);
   const [questionAnswers, setQuestionAnswers] = useState<Record<string, string>>({});
   const [questionCheckingId, setQuestionCheckingId] = useState<string | null>(null);
@@ -601,6 +608,21 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     }
   };
 
+  const handleExpandFlipCard = async (word: WordItem) => {
+    if (word.id <= 0) return;
+    setExpandingFlipCard(true);
+    try {
+      const res = await apiFetch<{ word: WordItem }>(`/api/words/${word.id}/verify-ai`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setUserWords((prev) => prev.map((w) => (w.id === res.word.id ? res.word : w)));
+      onRefresh();
+    } finally {
+      setExpandingFlipCard(false);
+    }
+  };
+
   // Exercise 2: Fill in the blank (supports phrases properly)
   const blankQuestion = useMemo(() => {
     if (!currentDrillWord) return null;
@@ -703,6 +725,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           isCorrect: ok,
         }),
       }).catch(() => {});
+      onRefresh();
     }
   };
 
@@ -722,6 +745,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             isCorrect: true,
           }),
         }).catch(() => {});
+        onRefresh();
       }
     } else {
       setMatchErrorId(ukWord.id);
@@ -735,6 +759,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             isCorrect: false,
           }),
         }).catch(() => {});
+        onRefresh();
       }
       setTimeout(() => setMatchErrorId(null), 700);
     }
@@ -746,6 +771,8 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     setTransResult(null);
     setUserTranslation('');
     setShowPassageIdeal(false);
+    const nextSeed = passageSeed + 1;
+    setPassageSeed(nextSeed);
     try {
       const res = await apiFetch<{
         titleUk?: string;
@@ -753,15 +780,19 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
         titleEn?: string;
         textEn?: string;
         usedWords?: string[];
+        targetWordIds?: number[];
+        targetTerms?: Array<{ id: number; en: string; uk: string; exampleEn?: string }>;
         idealEn?: string;
         notesUk?: string;
       }>('/api/exercises/generate-passage', {
         method: 'POST',
-        body: JSON.stringify({ direction: transDirection, topic: transTopic }),
+        body: JSON.stringify({ direction: transDirection, topic: transTopic, seedOffset: nextSeed }),
       });
       setSourceText(res.textUk || res.textEn || '');
       setPassageMeta({
         usedWords: res.usedWords || [],
+        targetWordIds: res.targetWordIds || [],
+        targetTerms: res.targetTerms || [],
         idealEn: res.idealEn,
         notesUk: res.notesUk,
       });
@@ -778,35 +809,43 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     if (!sourceText.trim() || !userTranslation.trim()) return;
     setTransChecking(true);
     try {
-      const res = await apiFetch<{ overallSummaryUk: string; sentences: SentenceCheckItem[] }>(
-        '/api/exercises/check-translation',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            sourceText: sourceText.trim(),
-            userTranslation: userTranslation.trim(),
-            direction: transDirection,
-            disagreeReason: disagreeText,
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        overallSummaryUk: string;
+        sentences: SentenceCheckItem[];
+        usedTargetTerms?: string[];
+        missingTargetTerms?: string[];
+      }>('/api/exercises/check-translation', {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceText: sourceText.trim(),
+          userTranslation: userTranslation.trim(),
+          idealEn: passageMeta?.idealEn,
+          targetWordIds: passageMeta?.targetWordIds || [],
+          targetTerms: passageMeta?.targetTerms || [],
+          direction: transDirection,
+          disagreeReason: disagreeText,
+        }),
+      });
       setTransResult(res);
       setDisagreeOpenIdx(null);
       setDisagreeReason('');
       await loadWorkspaceData();
+      onRefresh();
     } finally {
       setTransChecking(false);
     }
   };
 
-  // Questions generation & instant per-question check
+  // Questions generation & instant per-question check (6 questions)
   const handleGenerateQuestions = async () => {
     setQuestionLoading(true);
     setQuestionResults({});
+    const nextSeed = questionSeed + 1;
+    setQuestionSeed(nextSeed);
     try {
       const res = await apiFetch<{ items: QuestionDrillItem[] }>(
         '/api/exercises/generate-question-drill',
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: JSON.stringify({ seedOffset: nextSeed }) }
       );
       setQuestionItems(res.items || []);
     } catch (err) {
@@ -827,11 +866,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           promptUk: item.promptUk,
           idealEn: item.idealEn,
           grammarFocusUk: item.grammarFocusUk,
+          ruleUk: item.ruleUk,
+          targetWordIds: item.targetWordIds || [],
+          targetTerms: item.targetTerms || [],
           userAnswer: ans,
         }),
       });
       setQuestionResults((prev) => ({ ...prev, [item.id]: res }));
       await loadWorkspaceData();
+      onRefresh();
     } finally {
       setQuestionCheckingId(null);
     }
@@ -862,6 +905,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       const res = await apiFetch<SingleTranslationCheckResult>('/api/exercises/check-phrase', {
         method: 'POST',
         body: JSON.stringify({
+          wordId: item.wordId,
           promptUk: item.promptUk,
           idealEn: item.idealEn,
           phraseEn: item.phraseEn,
@@ -870,6 +914,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       });
       setPhraseResults((prev) => ({ ...prev, [item.id]: res }));
       await loadWorkspaceData();
+      onRefresh();
     } finally {
       setPhraseCheckingId(null);
     }
@@ -1531,26 +1576,42 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* EXERCISE 1: 3D FLIPPING CARDS (IPA ONLY) */}
+              {/* EXERCISE 1: 3D FLIPPING CARDS (IPA ONLY + EXPAND CARD + REPETITION COUNT) */}
               {exMode === 'flipcards' && currentFlipCard && (
                 <div className="mx-auto max-w-xl space-y-4">
-                  <div className="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 tabular-nums">
                     <span>
-                      Картка {(cardIndex % flipDeck.length) + 1} з {flipDeck.length}
+                      Картка {(cardIndex % flipDeck.length) + 1} з {flipDeck.length} · Повторень:{' '}
+                      <strong className="text-emerald-400">
+                        {currentFlipCard.word.repetitionCount ?? currentFlipCard.card.reps ?? 0}
+                      </strong>
                     </span>
-                    <button
-                      onClick={() =>
-                        speakEnglishWord(
-                          currentFlipCard.word.en,
-                          dashboard.user.accent,
-                          currentFlipCard.word.audioUrl
-                        )
-                      }
-                      className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                      Озвучити
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {currentFlipCard.word.id > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleExpandFlipCard(currentFlipCard.word)}
+                          disabled={expandingFlipCard}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/70 bg-emerald-950/30 px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60 disabled:opacity-60"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          {expandingFlipCard ? 'Оновлюю...' : 'Розширити картку'}
+                        </button>
+                      )}
+                      <button
+                        onClick={() =>
+                          speakEnglishWord(
+                            currentFlipCard.word.en,
+                            dashboard.user.accent,
+                            currentFlipCard.word.audioUrl
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                        Озвучити
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flip-perspective">
@@ -1564,13 +1625,14 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           setIsFlipped(!isFlipped);
                         }
                       }}
-                      className={`flip-inner cursor-pointer min-h-[300px] w-full ${
+                      className={`flip-inner cursor-pointer min-h-[340px] w-full ${
                         isFlipped ? 'is-flipped' : ''
                       }`}
                     >
+                      {/* Front Side */}
                       <div className="flip-face absolute inset-0 rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8 flex flex-col items-center justify-center text-center">
                         <p className="text-xs uppercase tracking-wider text-slate-400 mb-3">
-                          Натисни, щоб перевернути картку
+                          Лицьова сторона · Натисни, щоб перевернути
                         </p>
                         <h3 className="text-2xl sm:text-3xl font-bold text-slate-50 leading-snug break-words">
                           {currentFlipCard.word.en}
@@ -1591,26 +1653,37 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         </span>
                       </div>
 
-                      <div className="flip-face flip-face-back absolute inset-0 rounded-2xl border border-emerald-900/60 bg-slate-900 p-6 sm:p-8 flex flex-col justify-between">
-                        <div>
+                      {/* Back Side */}
+                      <div className="flip-face flip-face-back absolute inset-0 rounded-2xl border border-emerald-900/60 bg-slate-900 p-5 sm:p-7 flex flex-col justify-between overflow-y-auto">
+                        <div className="space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs text-slate-400">
                               {currentFlipCard.word.en} {currentFlipCard.word.ipa || ''}
                             </span>
                             <span className="text-xs text-emerald-400 font-medium">
-                              Натисни, щоб повернути
+                              Зворотна сторона
                             </span>
                           </div>
-                          <h3 className="mt-2 text-2xl font-bold text-slate-50">
+                          <h3 className="text-xl sm:text-2xl font-bold text-slate-50">
                             {currentFlipCard.word.uk}
                           </h3>
-                          {currentFlipCard.word.examplesJson?.[0] && (
-                            <p className="mt-3 text-sm text-slate-300">
-                              “{currentFlipCard.word.examplesJson[0].en}”
+                          {currentFlipCard.word.usageUk && (
+                            <p className="text-xs text-slate-300">
+                              <strong className="text-slate-200">Вживання:</strong>{' '}
+                              {currentFlipCard.word.usageUk}
                             </p>
                           )}
+                          {currentFlipCard.word.examplesJson && currentFlipCard.word.examplesJson.length > 0 && (
+                            <div className="space-y-1 text-xs text-slate-300">
+                              {currentFlipCard.word.examplesJson.slice(0, 2).map((ex, i) => (
+                                <p key={i} className="italic">
+                                  “{ex.en}”
+                                </p>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="pt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1">
+                        <div className="pt-3 mt-3 border-t border-slate-800 text-xs text-slate-400 space-y-1">
                           {currentFlipCard.word.synonyms && currentFlipCard.word.synonyms.length > 0 && (
                             <p>
                               Синоніми:{' '}
@@ -1624,6 +1697,14 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               Антоніми:{' '}
                               <span className="text-slate-200">
                                 {currentFlipCard.word.antonymsJson.join(', ')}
+                              </span>
+                            </p>
+                          )}
+                          {currentFlipCard.word.collocationsJson && currentFlipCard.word.collocationsJson.length > 0 && (
+                            <p>
+                              Словосполучення:{' '}
+                              <span className="text-slate-200">
+                                {currentFlipCard.word.collocationsJson.join(' · ')}
                               </span>
                             </p>
                           )}
@@ -2056,30 +2137,23 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500 px-4 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30 whitespace-nowrap"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {passageGenerating ? 'Генерую...' : 'Згенерувати текст з моїх слів і правил'}
+                {passageGenerating ? 'Генерую...' : 'Згенерувати текст з моїх слів'}
               </button>
             </div>
-
-            {passageMeta && passageMeta.usedWords.length > 0 && (
-              <div className="rounded-xl bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
-                Слова для використання у перекладі:{' '}
-                <strong className="text-slate-100">{passageMeta.usedWords.join(' · ')}</strong>
-              </div>
-            )}
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <textarea
                 rows={5}
                 value={sourceText}
                 onChange={(e) => setSourceText(e.target.value)}
-                placeholder="Натисни «Згенерувати текст з моїх слів і правил» або встав свій текст..."
+                placeholder="Натисни «Згенерувати текст з моїх слів» — цільові вирази вже вплетено в текст без підказок наперед..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
               />
               <textarea
                 rows={5}
                 value={userTranslation}
                 onChange={(e) => setUserTranslation(e.target.value)}
-                placeholder="Напиши свій переклад тут, і ми одразу підкажемо, що не так і чому..."
+                placeholder="Напиши свій переклад тут, і ми перевіримо точність та підсвітимо цільові вирази після перевірки..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3.5 text-sm text-slate-100"
               />
             </div>
@@ -2094,7 +2168,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 {transChecking ? 'Перевірка...' : 'Перевірити переклад'}
               </button>
 
-              {passageMeta?.idealEn && (
+              {transResult && passageMeta?.idealEn && (
                 <button
                   onClick={() => setShowPassageIdeal(!showPassageIdeal)}
                   className="min-h-[44px] rounded-xl border border-slate-700 px-4 text-xs font-medium text-slate-300 hover:bg-slate-800"
@@ -2104,9 +2178,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               )}
             </div>
 
-            {showPassageIdeal && passageMeta?.idealEn && (
+            {showPassageIdeal && transResult && passageMeta?.idealEn && (
               <div className="rounded-xl border border-emerald-900 bg-emerald-950/30 p-4 space-y-1.5">
-                <p className="text-xs font-bold text-emerald-300">Еталонний переклад (B2→C1):</p>
+                <p className="text-xs font-bold text-emerald-300">Еталонний переклад:</p>
                 <p className="text-sm font-medium text-slate-100">{passageMeta.idealEn}</p>
                 {passageMeta.notesUk && (
                   <p className="text-xs text-slate-400">{passageMeta.notesUk}</p>
@@ -2117,6 +2191,40 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             {transResult && (
               <div className="space-y-4 pt-3 border-t border-slate-800">
                 <p className="text-sm font-medium text-slate-200">{transResult.overallSummaryUk}</p>
+
+                {/* Post-check Target Words Highlighting (shown ONLY after checking) */}
+                {passageMeta?.targetTerms && passageMeta.targetTerms.length > 0 && (
+                  <div className="rounded-xl border border-emerald-900/60 bg-slate-950/70 p-4 space-y-2 text-xs">
+                    <p className="font-semibold text-emerald-300">
+                      Цільові вирази в цьому тексті (показано після перевірки):
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {passageMeta.targetTerms.map((term) => {
+                        const used = (transResult.usedTargetTerms || []).includes(term.en);
+                        return (
+                          <div
+                            key={term.id}
+                            className={`rounded-lg border px-3 py-2 ${
+                              used
+                                ? 'border-emerald-700/70 bg-emerald-950/30 text-emerald-100'
+                                : 'border-amber-800/70 bg-amber-950/20 text-amber-100'
+                            }`}
+                          >
+                            <p className="font-semibold">
+                              {used ? '✓' : '•'} {term.en} — {term.uk}
+                            </p>
+                            {term.exampleEn && (
+                              <p className="mt-0.5 text-[11px] opacity-80 italic">
+                                Приклад: {term.exampleEn}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-3">
                   {transResult.sentences.map((s, i) => {
                     const statusColor =
@@ -2178,17 +2286,17 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             )}
           </section>
 
-          {/* PART B: Ukrainian Interrogative Sentences Drill */}
+          {/* PART B: 6 Ukrainian Interrogative Sentences Drill (No pre-check hints!) */}
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <HelpCircle className="h-5 w-5 text-emerald-400 mt-0.5 shrink-0" />
                 <div>
                   <h2 className="text-base font-bold text-slate-100">
-                    2. Питальні речення українською → переклад на англійську
+                    2. 6 питальних речень українською → переклад англійською
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Складні, непрямі, заперечні питання з урахуванням слів і правил з фідбеку репетитора.
+                    У кожному питанні вплетено пріоритетне слово (0 повторень). Цільові вирази підсвічуються лише після перевірки.
                   </p>
                 </div>
               </div>
@@ -2198,7 +2306,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500 px-3.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-950/30"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${questionLoading ? 'animate-spin' : ''}`} />
-                {questionLoading ? 'Оновлюю...' : 'Нові 5 питань'}
+                {questionLoading ? 'Оновлюю...' : 'Нові 6 питань'}
               </button>
             </div>
 
@@ -2215,14 +2323,8 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-emerald-400">
-                          Питання {idx + 1} · {q.grammarFocusUk}
+                          Питання {idx + 1} з {questionItems.length} · {q.grammarFocusUk}
                         </span>
-                        {q.hintWords.length > 0 && (
-                          <span className="text-slate-400">
-                            Слова-орієнтири:{' '}
-                            <strong className="text-slate-200">{q.hintWords.join(', ')}</strong>
-                          </span>
-                        )}
                       </div>
 
                       <p className="text-sm sm:text-base font-semibold text-slate-100">
@@ -2249,7 +2351,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
                       {res && (
                         <div
-                          className={`rounded-xl border p-3.5 space-y-1.5 text-xs ${
+                          className={`rounded-xl border p-3.5 space-y-2 text-xs ${
                             res.isCorrect
                               ? 'border-emerald-900 bg-emerald-950/30 text-emerald-100'
                               : 'border-rose-900 bg-rose-950/30 text-rose-100'
@@ -2262,8 +2364,19 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             <strong>Правильний переклад:</strong> {res.correctedEn}
                           </p>
                           <p>
-                            <strong>Чому саме так / що не так:</strong> {res.explanationUk}
+                            <strong>Що не так / пояснення:</strong> {res.explanationUk}
                           </p>
+                          {q.targetTerms && q.targetTerms.length > 0 && (
+                            <p className="rounded-lg bg-slate-950/60 px-2.5 py-1.5 text-emerald-300">
+                              <strong>Цільовий вираз:</strong>{' '}
+                              {q.targetTerms.map((t) => `${t.en} (${t.uk})`).join(', ')}
+                            </p>
+                          )}
+                          {res.exampleEn && (
+                            <p className="italic opacity-90">
+                              <strong>Приклад вживання:</strong> {res.exampleEn}
+                            </p>
+                          )}
                           <p className="text-[11px] opacity-80">Правило: {res.ruleUk}</p>
                         </div>
                       )}

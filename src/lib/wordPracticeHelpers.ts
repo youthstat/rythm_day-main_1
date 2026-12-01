@@ -379,19 +379,27 @@ export function getWordPracticeCategories(w: WordItem): PracticeCategoryFilter[]
 }
 
 export function getWordErrorPriorityScore(w: WordItem): number {
+  const reps = w.repetitionCount ?? w.card?.reps ?? 0;
   let score = 0;
+  if (reps === 0) score += 200;
+  else score += Math.max(0, 40 - reps * 10);
   if (w.status === 'не знаю') score += 100;
   if (w.needsReview) score += 60;
   score += Math.min(80, (w.recentErrorDatesJson?.length ?? 0) * 25);
   score += Math.min(60, (w.card?.lapses ?? 0) * 20);
   if (w.status === 'нове') score += 15;
   if (w.status === 'повторюю') score += 10;
-  if (w.status === 'вивчено') score -= 30;
+  if (w.status === 'вивчила' || w.status === 'вивчено') score -= 30;
   return score;
 }
 
 export function sortWordsByPriority(words: WordItem[]): WordItem[] {
   return [...words].sort((a, b) => {
+    const repsA = a.repetitionCount ?? a.card?.reps ?? 0;
+    const repsB = b.repetitionCount ?? b.card?.reps ?? 0;
+    if ((repsA === 0) !== (repsB === 0)) {
+      return repsA === 0 ? -1 : 1;
+    }
     const diff = getWordErrorPriorityScore(b) - getWordErrorPriorityScore(a);
     if (diff !== 0) return diff;
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();

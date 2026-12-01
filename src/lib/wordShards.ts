@@ -11,12 +11,14 @@ export function groupKey(en: string): string {
 }
 
 function wordKey(w: WordItem): string {
-  return w.en.trim().toLowerCase();
+  const term = w.en.trim().toLowerCase().replace(/\s+/g, ' ');
+  const pos = (w.partOfSpeech || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return pos ? `${term}::${pos}` : term;
 }
 
 /**
- * Прибирає дублікати за англійським словом (без урахування регістру).
- * Лишається той запис, де більше повторень (reps); при рівності — перший у списку.
+ * Прибирає дублікати за (term + part_of_speech).
+ * Лишається запис із більшою кількістю повторень (repetitionCount / reps); при рівності — перший у списку.
  * Порядок решти слів зберігається.
  */
 export function dedupeWords(words: WordItem[]): WordItem[] {
@@ -25,7 +27,9 @@ export function dedupeWords(words: WordItem[]): WordItem[] {
     const key = wordKey(w);
     if (!key) return;
     const prev = bestIndex.get(key);
-    if (prev === undefined || (w.card?.reps ?? 0) > (words[prev].card?.reps ?? 0)) {
+    const scoreCur = w.repetitionCount ?? w.card?.reps ?? 0;
+    const scorePrev = prev !== undefined ? (words[prev].repetitionCount ?? words[prev].card?.reps ?? 0) : -1;
+    if (prev === undefined || scoreCur > scorePrev) {
       bestIndex.set(key, i);
     }
   });

@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import type { CustomSectionConfig, DashboardResponse, PersonalTaskItem } from '../types/app.ts';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import { DEFAULT_CUSTOM_SECTIONS } from '../data/curriculumData.ts';
 import { QuickNoteModal, QuickTaskModal, type TaskTrack } from './QuickAddModals.tsx';
 import type { EnglishTab } from './EnglishWorkspace.tsx';
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   Calendar,
   Check,
   CheckCircle2,
@@ -16,10 +17,12 @@ import {
   Eye,
   EyeOff,
   Feather,
+  Flame,
   Languages,
   Layers,
   MessageCircle,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Sparkles,
@@ -27,6 +30,8 @@ import {
   Sun,
   Trash2,
   TrendingUp,
+  Trophy,
+  Volume2,
   X,
 } from 'lucide-react';
 
@@ -59,6 +64,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [yogaLoading, setYogaLoading] = useState(false);
   const [selfDevLoading, setSelfDevLoading] = useState(false);
   const [minimalMessage, setMinimalMessage] = useState<string | null>(null);
+  const [showDayCardBack, setShowDayCardBack] = useState(false);
 
   // Quick Modals
   const [taskModalTrack, setTaskModalTrack] = useState<TaskTrack | null>(null);
@@ -908,6 +914,224 @@ export const TodayView: React.FC<TodayViewProps> = ({
             })}
           </div>
         )}
+      </section>
+
+      {/* Gamification & Word of the Day */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Streak, Points, Progress Bar & Badges */}
+        <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 flex flex-col justify-between space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Flame className="h-5 w-5 text-amber-400" />
+              <div>
+                <h2 className="text-lg font-semibold text-slate-100">Щоденна активність</h2>
+                <p className="text-xs text-slate-400">
+                  +1 бал за щоденний вхід та додаткові бали за кожну вправу
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => onOpenTrack('english', 'words_practice')}
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Почати
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="text-[11px] text-slate-400">Серія днів поспіль</span>
+              <p className="mt-0.5 text-lg font-bold text-amber-300">
+                {dashboard.gamification.loginStreak} дн.
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="text-[11px] text-slate-400">Бали активності</span>
+              <p className="mt-0.5 text-lg font-bold text-emerald-400">
+                {dashboard.gamification.points}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="text-[11px] text-slate-400">Виконано сьогодні</span>
+              <p className="mt-0.5 text-lg font-bold text-slate-100">
+                {dashboard.gamification.todayCompletedCount} / {dashboard.gamification.todayTargetCount}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <span className="text-[11px] text-slate-400">Всього виконано</span>
+              <p className="mt-0.5 text-lg font-bold text-slate-100">
+                {dashboard.gamification.totalCompletedCount}
+              </p>
+            </div>
+          </div>
+
+          {/* Daily Progress Bar */}
+          <div className="space-y-1.5 tabular-nums">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">Денний прогрес тренувань</span>
+              <span className="font-semibold text-emerald-400">
+                {Math.min(
+                  100,
+                  Math.round(
+                    (dashboard.gamification.todayCompletedCount /
+                      Math.max(1, dashboard.gamification.todayTargetCount)) *
+                      100
+                  )
+                )}
+                %
+              </span>
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-all"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round(
+                      (dashboard.gamification.todayCompletedCount /
+                        Math.max(1, dashboard.gamification.todayTargetCount)) *
+                        100
+                    )
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Badges */}
+          <div className="pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 mb-2">
+              <Trophy className="h-4 w-4 text-amber-400" />
+              <span>Нагороди за регулярність</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {dashboard.gamification.badges.map((badge) => (
+                <div
+                  key={badge.id}
+                  className={`rounded-xl border px-3 py-2 text-xs ${
+                    badge.unlocked
+                      ? 'border-emerald-700/70 bg-emerald-950/30 text-emerald-200'
+                      : 'border-slate-800 bg-slate-950/50 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <Award className={`h-3.5 w-3.5 shrink-0 ${badge.unlocked ? 'text-amber-400' : 'text-slate-600'}`} />
+                    <span className="truncate">{badge.title}</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] opacity-80 line-clamp-1">{badge.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Word of the Day Card */}
+        <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 flex flex-col justify-between space-y-4">
+          {dashboard.wordOfTheDay ? (
+            <>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    Картка дня · Повторень: {dashboard.wordOfTheDay.repetitionCount ?? 0}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      speakEnglishWord(
+                        dashboard.wordOfTheDay!.en,
+                        dashboard.user.accent,
+                        dashboard.wordOfTheDay!.audioUrl
+                      )
+                    }
+                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+                    aria-label="Озвучити картку дня"
+                  >
+                    <Volume2 className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <h3 className="mt-3 text-2xl font-bold text-slate-50 break-words">
+                  {dashboard.wordOfTheDay.en}
+                </h3>
+                <p className="mt-1 font-mono-script text-sm text-emerald-400">
+                  {dashboard.wordOfTheDay.ipa || 'IPA не вказано'}
+                  {dashboard.wordOfTheDay.partOfSpeech && (
+                    <span className="font-sans text-xs text-slate-400">
+                      {' '}· {dashboard.wordOfTheDay.partOfSpeech}
+                    </span>
+                  )}
+                </p>
+
+                {showDayCardBack ? (
+                  <div className="mt-4 rounded-xl border border-emerald-900/60 bg-slate-950/70 p-3.5 space-y-2 text-xs">
+                    <p className="text-base font-semibold text-slate-100">
+                      {dashboard.wordOfTheDay.uk}
+                    </p>
+                    {dashboard.wordOfTheDay.usageUk && (
+                      <p className="text-slate-300">
+                        <strong>Вживання:</strong> {dashboard.wordOfTheDay.usageUk}
+                      </p>
+                    )}
+                    {dashboard.wordOfTheDay.synonyms && dashboard.wordOfTheDay.synonyms.length > 0 && (
+                      <p className="text-slate-300">
+                        <strong>Синоніми:</strong>{' '}
+                        {dashboard.wordOfTheDay.synonyms.map((s) => s.synonymEn).join(', ')}
+                      </p>
+                    )}
+                    {dashboard.wordOfTheDay.antonymsJson && dashboard.wordOfTheDay.antonymsJson.length > 0 && (
+                      <p className="text-slate-300">
+                        <strong>Антоніми:</strong> {dashboard.wordOfTheDay.antonymsJson.join(', ')}
+                      </p>
+                    )}
+                    {dashboard.wordOfTheDay.examplesJson?.[0] && (
+                      <p className="text-slate-400 italic">
+                        “{dashboard.wordOfTheDay.examplesJson[0].en}”
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-4 text-xs text-slate-400">
+                    Пригадай переклад, синоніми та контекст вживання, перш ніж відкрити зворотну сторону.
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowDayCardBack((prev) => !prev)}
+                  className="min-h-[42px] rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                >
+                  {showDayCardBack ? 'Сховати переклад' : 'Перевірити себе'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenTrack('english', 'words_practice')}
+                  className="min-h-[42px] rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-900 hover:bg-slate-200"
+                >
+                  Почати тренування
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col justify-between h-full">
+              <div>
+                <h3 className="text-base font-semibold text-slate-100">Картка дня</h3>
+                <p className="mt-2 text-xs text-slate-400">
+                  Додай слова до словника або відкрий тренування англійської.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenTrack('english', 'daily')}
+                className="min-h-[42px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900"
+              >
+                Почати
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Personal Tasks by Day & Mandatory Deadlines */}

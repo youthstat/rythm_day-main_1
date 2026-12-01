@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { Award, Flame, Sparkles, Trophy } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import type {
   DashboardResponse,
   DebateItem,
+  GamificationSummary,
   SelfDevEntryItem,
   WordItem,
 } from '../types/app.ts';
@@ -42,6 +44,13 @@ interface ProgressResponse {
   };
   tasksCompleted: number;
   tasksOpen: number;
+  gamification?: GamificationSummary;
+  repetitionBreakdown?: {
+    zero: number;
+    low: number;
+    mastered: number;
+    totalRepetitions: number;
+  };
 }
 
 export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
@@ -79,6 +88,15 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
     );
   }
 
+  const g = data.gamification || dashboard.gamification;
+  const todayPct = g
+    ? Math.min(100, Math.round((g.todayCompletedCount / Math.max(1, g.todayTargetCount)) * 100))
+    : 0;
+  const maxActivityCompletions = Math.max(
+    1,
+    ...(g?.recentActivity.map((a) => a.completions) ?? [1])
+  );
+
   return (
     <div className="space-y-6">
       <div>
@@ -86,9 +104,183 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
           Прогрес і навички
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Серії днів, календар виконання (5 напрямів), статистика дебатів, розділу «Щось нове», сценаристики й власних завдань.
+          Серії входів, бали активності, повторення слів, календар виконання (5 напрямів) та ваші нагороди.
         </p>
       </div>
+
+      {/* Gamification & Daily Activity Overview */}
+      {g && (
+        <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-slate-50 p-5 sm:p-6 dark:border-emerald-900/50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Trophy className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
+                Гейміфікація та щоденна активність
+              </h2>
+            </div>
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-medium text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 tabular-nums">
+              Всього входів: {g.loginDatesCount} дн.
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 tabular-nums">
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <p className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <Flame className="h-3.5 w-3.5 text-amber-500" />
+                Серія входів
+              </p>
+              <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-50">
+                {g.loginStreak} дн.
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Рекорд: {g.longestStreak} дн.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <p className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <Sparkles className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                Бали активності
+              </p>
+              <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-50">
+                {g.points}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                +1 за щоденний вхід і за кожне завдання
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Виконано сьогодні</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-50">
+                {g.todayCompletedCount} / {g.todayTargetCount}
+              </p>
+              <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-all dark:bg-emerald-500"
+                  style={{ width: `${todayPct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Всього виконано</p>
+              <p className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-50">
+                {g.totalCompletedCount}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Повторень слів: {data.repetitionBreakdown?.totalRepetitions ?? 0}
+              </p>
+            </div>
+          </div>
+
+          {data.repetitionBreakdown && (
+            <div className="grid grid-cols-3 gap-3 rounded-xl border border-slate-200/80 bg-white/80 p-3.5 text-center dark:border-slate-800 dark:bg-slate-950/40 tabular-nums">
+              <div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">0 повторень (пріоритет)</p>
+                <p className="mt-0.5 text-lg font-bold text-amber-600 dark:text-amber-400">
+                  {data.repetitionBreakdown.zero}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">1–2 повторення</p>
+                <p className="mt-0.5 text-lg font-bold text-sky-600 dark:text-sky-400">
+                  {data.repetitionBreakdown.low}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">3+ повторень</p>
+                <p className="mt-0.5 text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                  {data.repetitionBreakdown.mastered}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 14-day Activity Bar Chart */}
+          {g.recentActivity.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>Активність за останні 14 днів</span>
+                <span>Завершень і балів за день</span>
+              </div>
+              <div className="grid grid-cols-7 sm:grid-cols-14 gap-1.5 items-end h-28 rounded-xl border border-slate-200/80 bg-white/80 p-3 dark:border-slate-800 dark:bg-slate-950/40 tabular-nums">
+                {g.recentActivity.map((day) => {
+                  const pct =
+                    day.completions > 0
+                      ? Math.max(18, Math.round((day.completions / maxActivityCompletions) * 100))
+                      : 8;
+                  return (
+                    <div
+                      key={day.date}
+                      title={`${day.date}: ${day.completions} вик., ${day.points} балів`}
+                      className="flex flex-col items-center justify-end h-full gap-1"
+                    >
+                      <div className="w-full flex-1 flex items-end">
+                        <div
+                          className={`w-full rounded-t-md transition-all ${
+                            day.completions > 0
+                              ? 'bg-emerald-600 dark:bg-emerald-500'
+                              : day.points > 0
+                                ? 'bg-amber-400/70 dark:bg-amber-500/60'
+                                : 'bg-slate-200 dark:bg-slate-800'
+                          }`}
+                          style={{ height: `${pct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {day.date.slice(8)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Badges */}
+          {g.badges.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  Нагороди ({g.badges.filter((b) => b.unlocked).length} / {g.badges.length})
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {g.badges.map((badge) => (
+                  <div
+                    key={badge.id}
+                    className={`rounded-xl border p-3 transition-colors ${
+                      badge.unlocked
+                        ? 'border-emerald-300 bg-emerald-50/80 dark:border-emerald-800 dark:bg-emerald-950/40'
+                        : 'border-slate-200 bg-white/60 opacity-65 dark:border-slate-800 dark:bg-slate-950/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {badge.title}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          badge.unlocked
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {badge.unlocked ? 'Отримано' : 'У процесі'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                      {badge.description}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Streaks KPI Row */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 tabular-nums">
