@@ -11,13 +11,14 @@
     "developerPasscode": "1234"
   },
   "firebase": {
-    "enabled": false,
-    "apiKey": "",
-    "authDomain": "",
-    "projectId": "",
-    "storageBucket": "",
-    "messagingSenderId": "",
-    "appId": "",
+    "enabled": true,
+    "apiKey": "AIzaSyBqIzZYX7od2ppZrNMrzMwJ_-pgiyMNaMY",
+    "authDomain": "rytm-2d657.firebaseapp.com",
+    "projectId": "rytm-2d657",
+    "storageBucket": "rytm-2d657.firebasestorage.app",
+    "messagingSenderId": "1070941386951",
+    "appId": "1:1070941386951:web:7d481d4d2a55919de0a6e2",
+    "measurementId": "G-1RSK75TX6X",
     "firestoreDatabaseId": "(default)"
   },
   "owner": {

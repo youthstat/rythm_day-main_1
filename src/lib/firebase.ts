@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { getAnalytics, isSupported } from 'firebase/analytics';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { APP_CONFIG } from '../config/appConfig.ts';
@@ -16,9 +17,20 @@ const app = initializeApp(
         storageBucket: fb.storageBucket,
         messagingSenderId: fb.messagingSenderId,
         appId: fb.appId,
+        measurementId: fb.measurementId,
       }
     : { apiKey: 'firebase-disabled', projectId: 'firebase-disabled', appId: 'firebase-disabled' }
 );
+
+if (firebaseEnabled && fb.measurementId && typeof window !== 'undefined') {
+  isSupported()
+    .then((supported) => {
+      if (supported) getAnalytics(app);
+    })
+    .catch(() => {
+      // Analytics is optional and may be blocked in restricted environments
+    });
+}
 
 const databaseId = fb.firestoreDatabaseId || '(default)';
 export const db =
