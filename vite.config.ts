@@ -21,8 +21,8 @@ export default defineConfig(() => {
           name: 'Ритм Дня — Щоденне навчання',
           short_name: 'Ритм Дня',
           description: 'Щоденне навчання: англійська B2–C1, йога, дебати, саморозвиток та розбір сценаріїв.',
-          theme_color: '#15803d',
-          background_color: '#f8fafc',
+          theme_color: '#0f172a',
+          background_color: '#020617',
           display: 'standalone',
           start_url: './',
           scope: './',
@@ -83,7 +83,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
         },
       }),
       {

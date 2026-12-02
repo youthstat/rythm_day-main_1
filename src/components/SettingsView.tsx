@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { signOut } from 'firebase/auth';
+import React, { useEffect, useState } from 'react';
 import { auth } from '../lib/firebase.ts';
+import { signOutCloud } from '../lib/ownerAuth.ts';
 import { apiFetch } from '../lib/api.ts';
 import { UNLOCK_KEY } from './AuthScreen.tsx';
 import { exportLocalBackupJson, importLocalBackupJson } from '../lib/localStore.ts';
@@ -13,10 +13,26 @@ import {
   normalizeNotificationSettings,
 } from '../lib/notifications.ts';
 import type { DashboardResponse, NotificationSettings, ScheduleItem } from '../types/app.ts';
-import { Bell, BellRing, Code2, Download, LogOut, Smartphone, Upload } from 'lucide-react';
+import {
+  Bell,
+  BellRing,
+  Cloud,
+  CloudOff,
+  Code2,
+  Download,
+  LogOut,
+  RefreshCw,
+  Smartphone,
+  Upload,
+} from 'lucide-react';
 
 interface SettingsViewProps {
   dashboard: DashboardResponse;
+  cloudStatus?: 'connecting' | 'online' | 'offline';
+  cloudError?: string | null;
+  cloudSigningIn?: boolean;
+  onGoogleCloudSignIn?: () => Promise<void> | void;
+  onSyncNow?: () => Promise<void> | void;
   onRefresh: () => void;
   onSignOut?: () => void;
   onOpenDeveloperWindow?: () => void;
@@ -27,6 +43,11 @@ const INTERVAL_PRESETS = [15, 30, 60, 120, 240];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   dashboard,
+  cloudStatus = 'offline',
+  cloudError = null,
+  cloudSigningIn = false,
+  onGoogleCloudSignIn,
+  onSyncNow,
   onRefresh,
   onSignOut,
   onOpenDeveloperWindow,
@@ -49,6 +70,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   const [importMsg, setImportMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (dashboard.user.notificationSettingsJson) {
+      setNotifSettings(normalizeNotificationSettings(dashboard.user.notificationSettingsJson));
+    }
+  }, [dashboard.user.notificationSettingsJson]);
 
   const handleRequestPermission = async () => {
     setNotifStatusMsg(null);
@@ -175,9 +202,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } catch {
       // ignore
     }
-    if (auth.currentUser) {
-      await signOut(auth);
-    }
+    await signOutCloud();
     onSignOut?.();
   };
 
@@ -466,6 +491,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
 
+            {/* Sticky Pinned Taskbar Notification Toggle */}
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 cursor-pointer">
+              <div>
+                <span className="block text-xs font-semibold text-slate-200">
+                  Закріплювати у панелі сповіщень (Pinned)
+                </span>
+                <span className="block text-[11px] text-slate-400">
+                  На Android Chrome тримає слово в шторці до натискання ✓ Знаю або ↻ Інше. На iPhone (iOS WebKit) система не дозволяє вічні закріплені веб-сповіщення або фонові таймери після повного закриття.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={notifSettings.stickyPinnedMode ?? true}
+                onChange={(e) =>
+                  setNotifSettings((prev) => ({
+                    ...prev,
+                    stickyPinnedMode: e.target.checked,
+                  }))
+                }
+                className="h-4 w-4 accent-emerald-600 shrink-0"
+              />
+            </label>
+
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
@@ -488,8 +536,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Backup + Account */}
+        {/* Cloud Sync + Backup + Account */}
         <div className="lg:col-span-5 space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-100">Firebase Cloud Sync</h2>
+              <span
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
+                  cloudStatus === 'online'
+                    ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
+                    : cloudStatus === 'connecting'
+                      ? 'border-amber-700/70 bg-amber-950/40 text-amber-300'
+                      : 'border-slate-700 bg-slate-950 text-slate-400'
+                }`}
+              >
+                {cloudStatus === 'online' ? (
+                  <Cloud className="h-3 w-3" />
+                ) : (
+                  <CloudOff className="h-3 w-3" />
+                )}
+                {cloudStatus === 'online'
+                  ? 'Connected'
+                  : cloudStatus === 'connecting'
+                    ? 'Connecting...'
+                    : 'Local only'}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {cloudStatus === 'online'
+                ? `Хмара активна (${auth.currentUser?.email || dashboard.user.email}). Слова, повторення, прогрес та фідбек синхронізуються з Firestore.`
+                : 'Зараз дані зберігаються лише локально у цьому браузері. Увійди через Google, щоб синхронізувати базу слів, видалення, прогрес та фідбек між пристроями.'}
+            </p>
+
+            {cloudError && (
+              <p className="rounded-xl border border-rose-800/80 bg-rose-950/40 p-2.5 text-xs text-rose-200 leading-relaxed">
+                {cloudError}
+              </p>
+            )}
+
+            <div className="space-y-2">
+              {onGoogleCloudSignIn && (
+                <button
+                  type="button"
+                  disabled={cloudSigningIn}
+                  onClick={() => void onGoogleCloudSignIn()}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  {cloudSigningIn
+                    ? 'Підключення...'
+                    : cloudStatus === 'online'
+                      ? 'Змінити Google акаунт'
+                      : 'Увійти через Google (Firebase Sync)'}
+                </button>
+              )}
+              {onSyncNow && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncNow()}
+                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Синхронізувати зараз
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-2.5">
             <h2 className="text-sm font-bold text-slate-100">Backup & Account</h2>
             <button

@@ -6,6 +6,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   activeStartTime: '09:00',
   activeEndTime: '21:00',
   showTranslationInNotification: false,
+  stickyPinnedMode: true,
   lastNotificationAt: null,
   shownWordIds: [],
 };
@@ -22,6 +23,7 @@ export function normalizeNotificationSettings(
     activeStartTime: raw?.activeStartTime || '09:00',
     activeEndTime: raw?.activeEndTime || '21:00',
     showTranslationInNotification: Boolean(raw?.showTranslationInNotification),
+    stickyPinnedMode: raw?.stickyPinnedMode !== false,
     lastNotificationAt: raw?.lastNotificationAt ?? null,
     shownWordIds: Array.isArray(raw?.shownWordIds)
       ? raw.shownWordIds.map(Number).filter(Number.isFinite)
@@ -157,36 +159,63 @@ export function isIntervalElapsed(
   return nowMs - lastMs >= intervalMs;
 }
 
+async function getOrRegisterNotificationSw(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing) return existing;
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+    ]);
+    if (readyReg) return readyReg;
+    return await navigator.serviceWorker.register('./sw-notifications.js');
+  } catch {
+    return null;
+  }
+}
+
 export async function dispatchWordReminderNotification(
   word: WordItem,
   showTranslation: boolean,
-  onClickWord: (wordId: number) => void
+  onClickWord: (wordId: number) => void,
+  stickyPinnedMode = true
 ): Promise<'system' | 'in_app'> {
-  const title = showTranslation ? `${word.en} — ${word.uk}` : word.en;
-  const body = 'Tap to repeat this word';
+  const ipaPart = word.ipa ? ` ${word.ipa}` : '';
+  const title = showTranslation ? `${word.en}${ipaPart} — ${word.uk}` : `${word.en}${ipaPart}`;
+  const body = showTranslation
+    ? word.usageUk || 'Натисни ✓ Знаю або відкрий картку для повторення'
+    : 'Пригадай переклад і натисни, щоб відкрити картку';
 
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
-      if ('serviceWorker' in navigator) {
-        const reg = await Promise.race([
-          navigator.serviceWorker.ready,
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
-        ]);
-        if (reg && 'showNotification' in reg) {
-          await reg.showNotification(title, {
-            body,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            tag: 'rytm-word-reminder',
-            data: { wordId: word.id },
-          });
-          return 'system';
-        }
+      const reg = await getOrRegisterNotificationSw();
+      if (reg && 'showNotification' in reg) {
+        const swOptions: NotificationOptions & {
+          renotify?: boolean;
+          actions?: Array<{ action: string; title: string }>;
+        } = {
+          body,
+          icon: './pwa-192x192.png',
+          badge: './pwa-192x192.png',
+          tag: 'rytm-word-reminder',
+          renotify: true,
+          requireInteraction: stickyPinnedMode,
+          data: { wordId: word.id },
+          actions: [
+            { action: 'got_it', title: '✓ Знаю' },
+            { action: 'next_word', title: '↻ Інше' },
+            { action: 'open', title: 'Відкрити' },
+          ],
+        };
+        await reg.showNotification(title, swOptions);
+        return 'system';
       }
       const notif = new Notification(title, {
         body,
         icon: './pwa-192x192.png',
         tag: 'rytm-word-reminder',
+        requireInteraction: stickyPinnedMode,
       });
       notif.onclick = () => {
         window.focus();

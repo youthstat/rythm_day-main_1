@@ -23,7 +23,9 @@ import {
   normalizeIpa,
   normalizeSpaces,
   parseWordBatchInput,
+  stripToTermKey,
   toSynonymItems,
+  wordDuplicateKey,
 } from './wordEntryParser.ts';
 import { expandWordCardData, verifyWordWithLinguisticAI } from './wordEnrichment.ts';
 import {
@@ -62,9 +64,13 @@ import type {
   SelfDevEntryItem,
   StoryIdeaItem,
   TutorFeedbackItem,
+  TutorFeedbackPendingWord,
   UserProfile,
   WordItem,
 } from '../types/app.ts';
+
+export const TUTOR_WORD_FORMAT_TEMPLATE =
+  '[вираз/слово] — [переклад українською] — [IPA /.../] — [частина мови] — Синоніми: [syn1, syn2] — Антоніми: [ant1, ant2] — Вживання: [коротке пояснення]';
 
 const STORE_KEY = 'rytm_dnya_local_store_v2';
 const CURRENT_CURATED_SEED_VERSION = 3;
@@ -110,6 +116,7 @@ export interface LocalStoreState {
   tutorFeedbacks: TutorFeedbackItem[];
   developerProposals?: DeveloperProposalItem[];
   developerProposalsSeeded?: boolean;
+  deletedWordKeys?: string[];
   curatedSeeded?: boolean;
   curatedSeedVersion?: number;
   gamification?: GamificationStoreState;
@@ -200,6 +207,7 @@ function createInitialState(): LocalStoreState {
       createdAt: new Date().toISOString(),
     })),
     developerProposalsSeeded: true,
+    deletedWordKeys: [],
     curatedSeeded: false,
     curatedSeedVersion: 0,
     gamification: createInitialGamificationState(today),
@@ -229,6 +237,38 @@ function normalizeWordMetadata(w: WordItem): WordItem {
   };
 }
 
+function addDeletedWordTombstones(
+  state: LocalStoreState,
+  words: Array<{ en: string; partOfSpeech?: string | null }>
+) {
+  const set = new Set((state.deletedWordKeys || []).map((k) => k.trim().toLowerCase()).filter(Boolean));
+  for (const w of words) {
+    if (!w?.en?.trim()) continue;
+    set.add(stripToTermKey(w.en));
+    set.add(wordDuplicateKey(w.en, w.partOfSpeech));
+  }
+  state.deletedWordKeys = Array.from(set);
+}
+
+function removeDeletedWordTombstones(
+  state: LocalStoreState,
+  en: string,
+  partOfSpeech?: string | null
+) {
+  if (!state.deletedWordKeys || state.deletedWordKeys.length === 0) return;
+  const tKey = stripToTermKey(en);
+  const pKey = wordDuplicateKey(en, partOfSpeech);
+  state.deletedWordKeys = state.deletedWordKeys.filter((k) => k !== tKey && k !== pKey);
+}
+
+function isWordTombstoned(state: LocalStoreState, en: string, partOfSpeech?: string | null): boolean {
+  const deletedSet = new Set(
+    (state.deletedWordKeys || []).map((k) => k.trim().toLowerCase()).filter(Boolean)
+  );
+  if (deletedSet.size === 0) return false;
+  return deletedSet.has(stripToTermKey(en)) || deletedSet.has(wordDuplicateKey(en, partOfSpeech));
+}
+
 function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
   let changed = false;
   const now = new Date().toISOString();
@@ -246,6 +286,9 @@ function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
 
   if (!state.curatedSeeded || (state.curatedSeedVersion ?? 0) < CURRENT_CURATED_SEED_VERSION) {
     for (const entry of [...CURATED_VOCABULARY].reverse()) {
+      if (isWordTombstoned(state, entry.term, entry.part_of_speech)) {
+        continue;
+      }
       const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.part_of_speech);
       if (dup) {
         const merged = mergeMissingFieldsIntoWord(dup, {
@@ -462,12 +505,18 @@ function loadState(): LocalStoreState {
       });
       if (changedDone) saveState(parsed);
     }
-    // Clean up any accidentally imported header-title junk words from earlier parser
+    if (!Array.isArray(parsed.deletedWordKeys)) {
+      parsed.deletedWordKeys = [];
+    }
+    // Clean up any accidentally imported header-title junk words & respect deleted tombstones
     const beforeLen = parsed.words.length;
     parsed.words = parsed.words
       .filter((w) => {
         const lower = (w.en || '').trim().toLowerCase();
-        return !/^english\s+feedback\b/i.test(lower) && !/^hard work vs luck debate/i.test(lower);
+        if (/^english\s+feedback\b/i.test(lower) || /^hard work vs luck debate/i.test(lower)) {
+          return false;
+        }
+        return !isWordTombstoned(parsed, w.en, w.partOfSpeech);
       })
       .map((w) => normalizeWordMetadata(w));
     const seededChanged = seedCuratedVocabularyIfNeeded(parsed);
@@ -482,20 +531,23 @@ function loadState(): LocalStoreState {
   }
 }
 
-function saveState(state: LocalStoreState, skipCloudSync = false) {
+function saveState(state: LocalStoreState, skipCloudSync = false, immediateCloud = false) {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(STORE_KEY, JSON.stringify(state));
   if (!skipCloudSync) {
-    queueCloudAppStateSave(state);
+    queueCloudAppStateSave(state, immediateCloud);
   }
 }
 
 export async function hydrateLocalStoreFromCloud(user: User): Promise<void> {
   const local = loadState();
   const merged = await loadCloudAppState(user, local);
-  merged.words = (merged.words || []).map((w) => normalizeWordMetadata(w));
+  merged.deletedWordKeys = Array.isArray(merged.deletedWordKeys) ? merged.deletedWordKeys : [];
+  merged.words = (merged.words || [])
+    .filter((w) => !isWordTombstoned(merged, w.en, w.partOfSpeech))
+    .map((w) => normalizeWordMetadata(w));
   const seededChanged = seedCuratedVocabularyIfNeeded(merged);
-  saveState(merged, !seededChanged);
+  saveState(merged, !seededChanged, seededChanged);
 }
 
 function ensureTodayPlan(state: LocalStoreState): DailyPlan {
@@ -929,10 +981,12 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       if (body.allowAppendMeaning && uk && !dup.uk.toLowerCase().includes(uk.toLowerCase())) {
         dup.uk = `${dup.uk}; ${uk}`;
       }
-      saveState(state);
+      removeDeletedWordTombstones(state, en, partOfSpeech);
+      saveState(state, false, true);
       return dup as T;
     }
 
+    removeDeletedWordTombstones(state, en, partOfSpeech);
     const now = new Date().toISOString();
     const baseWord: WordItem = {
       id: ++state.nextId,
@@ -983,7 +1037,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         ? baseWord
         : (await verifyWordWithLinguisticAI(baseWord)).word;
     state.words.unshift(finalWord);
-    saveState(state);
+    saveState(state, false, true);
     return finalWord as T;
   }
   if (path === '/api/words/parse-import' && method === 'POST') {
@@ -1003,6 +1057,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const processedWords: WordItem[] = [];
 
     for (const entry of entries) {
+      removeDeletedWordTombstones(state, entry.term, entry.partOfSpeech);
       const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.partOfSpeech);
       if (dup) {
         const updatedMissing = mergeMissingFieldsIntoWord(dup, entry);
@@ -1029,7 +1084,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       addedCount += 1;
     }
 
-    saveState(state);
+    saveState(state, false, true);
     return {
       addedCount,
       updatedCount,
@@ -1128,18 +1183,21 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
   if (path === '/api/words/clear' && method === 'DELETE') {
     const deletedIds = new Set(state.words.map((w) => w.id));
+    addDeletedWordTombstones(state, state.words);
     state.words = [];
     state.curatedSeeded = true;
     state.curatedSeedVersion = CURRENT_CURATED_SEED_VERSION;
     removeIdsFromNotificationQueue(state, deletedIds);
-    saveState(state);
+    saveState(state, false, true);
     return { ok: true } as T;
   }
   if (path === '/api/words/bulk-delete' && method === 'POST') {
     const idSet = new Set<number>(Array.isArray(body.ids) ? body.ids.map(Number) : []);
+    const toDelete = state.words.filter((w) => idSet.has(w.id));
+    addDeletedWordTombstones(state, toDelete);
     state.words = state.words.filter((w) => !idSet.has(w.id));
     removeIdsFromNotificationQueue(state, idSet);
-    saveState(state);
+    saveState(state, false, true);
     return { ok: true } as T;
   }
   if (path === '/api/words/restore' && method === 'POST') {
@@ -1147,12 +1205,14 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const existingIds = new Set(state.words.map((w) => w.id));
     let restoredCount = 0;
     for (const w of incoming) {
-      if (!w || !w.id || existingIds.has(w.id)) continue;
+      if (!w || !w.id) continue;
+      removeDeletedWordTombstones(state, w.en, w.partOfSpeech);
+      if (existingIds.has(w.id)) continue;
       state.words.unshift(normalizeWordMetadata(w));
       existingIds.add(w.id);
       restoredCount += 1;
     }
-    saveState(state);
+    saveState(state, false, true);
     return { ok: true, restoredCount } as T;
   }
   if (path.startsWith('/api/words/') && path.endsWith('/swipe') && method === 'POST') {
@@ -1210,7 +1270,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     }
     const plan = ensureTodayPlan(state);
     plan.englishDone = true;
-    saveState(state);
+    saveState(state, false, true);
     return { word: w } as T;
   }
   if (path.startsWith('/api/words/') && method === 'PATCH') {
@@ -1218,16 +1278,18 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const idx = state.words.findIndex((w) => w.id === id);
     if (idx !== -1) {
       state.words[idx] = { ...state.words[idx], ...body, readingUk: '' };
-      saveState(state);
+      saveState(state, false, true);
       return state.words[idx] as T;
     }
     throw new Error('Слово не знайдено');
   }
   if (path.startsWith('/api/words/') && method === 'DELETE') {
     const id = Number(path.split('/').pop());
+    const toDelete = state.words.filter((w) => w.id === id);
+    addDeletedWordTombstones(state, toDelete);
     state.words = state.words.filter((w) => w.id !== id);
     removeIdsFromNotificationQueue(state, new Set([id]));
-    saveState(state);
+    saveState(state, false, true);
     return { ok: true } as T;
   }
 
@@ -1272,7 +1334,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     });
     const plan = ensureTodayPlan(state);
     plan.englishDone = true;
-    saveState(state);
+    saveState(state, false, true);
     return { card: w.card, word: w } as T;
   }
 
@@ -1327,7 +1389,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       incrementWordRepetition(state, wordId, today, isCorrect ? 5 : 2, true);
       const plan = ensureTodayPlan(state);
       plan.englishDone = true;
-      saveState(state);
+      saveState(state, false, true);
     }
     return { ok: true } as T;
   }
@@ -1477,14 +1539,21 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
   if (path === '/api/tutor-feedback' && method === 'POST') {
     const rawText = String(body.rawText || '').trim();
-    const result = applyLocalTutorFeedback(state, rawText, 'web', today);
-    saveState(state);
+    const result = await applyLocalTutorFeedback(state, rawText, 'web', today);
+    saveState(state, false, true);
     return result as T;
+  }
+  if (path.startsWith('/api/tutor-feedback/') && path.endsWith('/complete-words') && method === 'POST') {
+    const feedbackId = Number(path.split('/')[3]);
+    const rawInput = String(body.input || '');
+    const res = await completePendingFeedbackWords(state, feedbackId, rawInput, today);
+    saveState(state, false, true);
+    return res as T;
   }
   if (path.startsWith('/api/tutor-feedback/') && method === 'DELETE') {
     const id = Number(path.split('/').pop());
     state.tutorFeedbacks = (state.tutorFeedbacks || []).filter((f) => f.id !== id);
-    saveState(state);
+    saveState(state, false, true);
     return { ok: true } as T;
   }
 
@@ -1804,6 +1873,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         нове: state.words.filter((w) => w.status === 'нове').length,
         'не знаю': state.words.filter((w) => w.status === 'не знаю').length,
         вчу: state.words.filter((w) => w.status === 'вчу').length,
+        повторюю: state.words.filter((w) => w.status === 'повторюю').length,
         вивчила: state.words.filter((w) => w.status === 'вивчила').length,
         знаю: state.words.filter((w) => w.status === 'знаю').length,
       },
@@ -1904,7 +1974,31 @@ export function exportLocalBackupJson(): string {
   return JSON.stringify(loadState(), null, 2);
 }
 
-function applyLocalTutorFeedback(
+function computeMissingWordFields(w: {
+  uk?: string | null;
+  ipa?: string | null;
+  partOfSpeech?: string | null;
+  synonyms?: Array<unknown> | null;
+  usageUk?: string | null;
+}): string[] {
+  const missing: string[] = [];
+  const ukClean = (w.uk || '').trim();
+  if (!ukClean || ukClean.toLowerCase() === 'уточнити переклад') {
+    missing.push('переклад українською');
+  }
+  if (!w.ipa?.trim()) {
+    missing.push('IPA (/.../)');
+  }
+  if (!w.partOfSpeech?.trim()) {
+    missing.push('частина мови');
+  }
+  if ((!w.synonyms || w.synonyms.length === 0) && !w.usageUk?.trim()) {
+    missing.push('синоніми або вживання');
+  }
+  return missing;
+}
+
+async function applyLocalTutorFeedback(
   state: LocalStoreState,
   rawText: string,
   source: 'web',
@@ -1912,38 +2006,51 @@ function applyLocalTutorFeedback(
 ) {
   const structured = extractStructuredTutorFeedback(rawText);
 
-  const previousSet = new Set<string>();
-  for (const prev of state.tutorFeedbacks || []) {
-    for (const pw of prev.wordsToAddJson || []) {
-      if (pw?.en) previousSet.add(pw.en.trim().toLowerCase());
-    }
-  }
+  const existingWordSet = new Set<string>();
   for (const w of state.words) {
-    previousSet.add(w.en.trim().toLowerCase());
+    existingWordSet.add(w.en.trim().toLowerCase());
   }
 
   const foundCount = structured.wordsToLearn.length;
   let skippedPreviousCount = 0;
-  const added: TutorFeedbackItem['wordsToAddJson'] = [];
+  const added: NonNullable<TutorFeedbackItem['wordsToAddJson']> = [];
+  const pendingWords: TutorFeedbackPendingWord[] = [];
+  const seenPending = new Set<string>();
 
   for (const item of structured.wordsToLearn) {
     const key = item.en.trim().toLowerCase();
     if (!key) continue;
-    if (previousSet.has(key)) {
+    if (existingWordSet.has(key)) {
       skippedPreviousCount += 1;
       continue;
     }
-    previousSet.add(key);
-    state.words.unshift({
-      id: ++state.nextId,
+
+    const hasUk = Boolean(item.uk?.trim()) && item.uk.trim().toLowerCase() !== 'уточнити переклад';
+    if (!hasUk) {
+      if (!seenPending.has(key)) {
+        seenPending.add(key);
+        pendingWords.push({
+          en: item.en,
+          reasonUk: item.reasonUk,
+          ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
+          missingFields: ['переклад українською', 'IPA (/.../)', 'частина мови', 'синоніми/антоніми', 'вживання'],
+        });
+      }
+      continue;
+    }
+
+    const nowIso = new Date().toISOString();
+    const candidate: WordItem = {
+      id: state.nextId + 1,
       en: item.en,
-      uk: item.uk || 'уточнити переклад',
+      uk: item.uk.trim(),
       whereFound: `Фідбек репетитора (${today})`,
-      ipa: null,
+      ipa: item.ipa ? normalizeIpa(item.ipa) : null,
       readingUk: '',
       audioUrl: null,
-      partOfSpeech: item.en.includes(' ') ? 'фраза / вираз' : null,
-      examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: item.uk || '' }] : [],
+      partOfSpeech: item.en.includes(' ') ? 'phrase' : null,
+      usageUk: item.reasonUk || null,
+      examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: item.uk.trim() }] : [],
       collocationsJson: [],
       antonymsJson: [],
       similarMistakesJson: item.reasonUk ? [item.reasonUk] : [],
@@ -1953,7 +2060,7 @@ function applyLocalTutorFeedback(
       spokenUsage: 'інколи',
       isAiEstimated: false,
       isIpaAiGenerated: false,
-      needsReview: !item.uk,
+      needsReview: false,
       register: 'нейтральне',
       dataSource: 'tutor_feedback',
       status: 'нове',
@@ -1966,15 +2073,43 @@ function applyLocalTutorFeedback(
       correctDaysJson: [],
       recentErrorDatesJson: [],
       sentenceSuccessCount: 0,
-      createdAt: new Date().toISOString(),
-      card: { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
-    });
+      createdAt: nowIso,
+      synonyms: [],
+      card: { due: nowIso, scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
+    };
+
+    const verification = await verifyWordWithLinguisticAI(candidate);
+    const enriched = verification.word;
+    const missingFields = computeMissingWordFields(enriched);
+
+    // Якщо бракує перекладу, IPA або частини мови — НЕ кладемо неповне слово в словник,
+    // а повертаємо його користувачу в pendingWordsJson із точним форматом списку.
+    if (missingFields.some((f) => f === 'переклад українською' || f === 'IPA (/.../)' || f === 'частина мови')) {
+      if (!seenPending.has(key)) {
+        seenPending.add(key);
+        pendingWords.push({
+          en: item.en,
+          uk: item.uk.trim(),
+          ipa: enriched.ipa || undefined,
+          partOfSpeech: enriched.partOfSpeech || undefined,
+          reasonUk: item.reasonUk,
+          ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
+          missingFields,
+        });
+      }
+      continue;
+    }
+
+    existingWordSet.add(key);
+    removeDeletedWordTombstones(state, enriched.en, enriched.partOfSpeech);
+    enriched.id = ++state.nextId;
+    state.words.unshift(enriched);
     added.push({
-      en: item.en,
-      uk: item.uk || 'уточнити переклад',
-      ipa: '',
+      en: enriched.en,
+      uk: enriched.uk,
+      ipa: enriched.ipa || '',
       readingUk: '',
-      isPhrase: item.en.includes(' '),
+      isPhrase: enriched.en.includes(' '),
       reasonUk: item.reasonUk,
       ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
     });
@@ -2000,7 +2135,10 @@ function applyLocalTutorFeedback(
     date: today,
     source,
     rawText,
-    summaryUk: `Проаналізовано новий фідбек: знайдено ${foundCount} слів/виразів, опрацьовано ${processedCount} та сформовано ${structured.rules.length} правил у стилі репетитора.`,
+    summaryUk:
+      pendingWords.length > 0
+        ? `Фідбек збережено: ${processedCount} слів додано в словник, ще ${pendingWords.length} слів очікують додаткової інформації у вказаному форматі.`
+        : `Проаналізовано новий фідбек: знайдено ${foundCount} слів/виразів, додано ${processedCount} та сформовано ${structured.rules.length} правил.`,
     nextLessonTopicUk:
       structured.titleHintUk ||
       structured.grammarFocus.slice(0, 2).join(' · ') ||
@@ -2016,6 +2154,8 @@ function applyLocalTutorFeedback(
     rulesJson: structured.rules,
     wordsToRepeatJson: [],
     wordsToAddJson: added,
+    pendingWordsJson: pendingWords,
+    requiredFormatTemplate: TUTOR_WORD_FORMAT_TEMPLATE,
     foundCount,
     processedCount,
     skippedPreviousCount,
@@ -2049,11 +2189,111 @@ function applyLocalTutorFeedback(
   return {
     feedback: fb,
     addedWords: added,
+    pendingWords,
+    requiredFormat: TUTOR_WORD_FORMAT_TEMPLATE,
     repeatedWords: [],
     rules: structured.rules,
     foundCount,
     processedCount,
     skippedPreviousCount,
+  };
+}
+
+async function completePendingFeedbackWords(
+  state: LocalStoreState,
+  feedbackId: number,
+  rawInput: string,
+  today: string
+) {
+  const entries = parseWordBatchInput(rawInput);
+  if (entries.length === 0) {
+    throw new Error(`Не вдалося розпізнати жодного рядка. Використай формат:\n${TUTOR_WORD_FORMAT_TEMPLATE}`);
+  }
+
+  const fb = (state.tutorFeedbacks || []).find((f) => f.id === feedbackId);
+  if (!fb) throw new Error('Фідбек не знайдено');
+
+  const addedWords: NonNullable<TutorFeedbackItem['wordsToAddJson']> = [];
+  const stillIncomplete: TutorFeedbackPendingWord[] = [];
+  const resolvedKeys = new Set<string>();
+
+  for (const entry of entries) {
+    removeDeletedWordTombstones(state, entry.term, entry.partOfSpeech);
+    const dup = findDuplicateByTermAndPos(state.words, entry.term, entry.partOfSpeech);
+    if (dup) {
+      mergeMissingFieldsIntoWord(dup, entry);
+      const check = await verifyWordWithLinguisticAI(dup);
+      Object.assign(dup, check.word);
+      resolvedKeys.add(entry.term.trim().toLowerCase());
+      addedWords.push({
+        en: dup.en,
+        uk: dup.uk,
+        ipa: dup.ipa || '',
+        readingUk: '',
+        isPhrase: dup.en.includes(' '),
+        reasonUk: `Доповнено до фідбеку (${today})`,
+      });
+      continue;
+    }
+
+    const fresh = buildWordItemFromParsedEntry(entry, state.nextId + 1, 'tutor_feedback');
+    fresh.whereFound = `Фідбек репетитора (${fb.date || today})`;
+    const check = await verifyWordWithLinguisticAI(fresh);
+    const enriched = check.word;
+    const missing = computeMissingWordFields(enriched);
+    if (missing.some((f) => f === 'переклад українською' || f === 'IPA (/.../)' || f === 'частина мови')) {
+      stillIncomplete.push({
+        en: entry.term,
+        uk: entry.translation,
+        ipa: enriched.ipa || undefined,
+        partOfSpeech: enriched.partOfSpeech || undefined,
+        reasonUk: 'Ще бракує обов’язкових полів — уточніть у списку',
+        missingFields: missing,
+      });
+      continue;
+    }
+
+    enriched.id = ++state.nextId;
+    state.words.unshift(enriched);
+    resolvedKeys.add(entry.term.trim().toLowerCase());
+    addedWords.push({
+      en: enriched.en,
+      uk: enriched.uk,
+      ipa: enriched.ipa || '',
+      readingUk: '',
+      isPhrase: enriched.en.includes(' '),
+      reasonUk: `Доповнено до фідбеку (${fb.date || today})`,
+    });
+  }
+
+  for (const item of state.tutorFeedbacks || []) {
+    if (!item.pendingWordsJson || item.pendingWordsJson.length === 0) continue;
+    item.pendingWordsJson = item.pendingWordsJson.filter(
+      (pw) => !resolvedKeys.has(pw.en.trim().toLowerCase())
+    );
+    if (item.id === feedbackId && stillIncomplete.length > 0) {
+      const existingPendingKeys = new Set(item.pendingWordsJson.map((p) => p.en.trim().toLowerCase()));
+      for (const s of stillIncomplete) {
+        if (!existingPendingKeys.has(s.en.trim().toLowerCase())) {
+          item.pendingWordsJson.push(s);
+        }
+      }
+    }
+  }
+
+  fb.wordsToAddJson = [...(fb.wordsToAddJson || []), ...addedWords];
+  fb.processedCount = fb.wordsToAddJson.length;
+  fb.summaryUk =
+    (fb.pendingWordsJson?.length ?? 0) > 0
+      ? `Фідбек збережено: ${fb.processedCount} слів додано, ще ${fb.pendingWordsJson?.length} очікують додаткової інформації.`
+      : `Усі слова з фідбеку (${fb.processedCount}) повністю доповнено та збережено в базі даних.`;
+
+  return {
+    feedback: fb,
+    addedWords,
+    remainingPending: fb.pendingWordsJson || [],
+    stillIncomplete,
+    requiredFormat: TUTOR_WORD_FORMAT_TEMPLATE,
   };
 }
 

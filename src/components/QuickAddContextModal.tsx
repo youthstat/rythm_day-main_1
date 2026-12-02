@@ -248,10 +248,11 @@ export const QuickAddContextModal: React.FC<QuickAddContextModalProps> = ({
 
             {entryType === 'link' && (
               <input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://... (посилання) *"
+                placeholder="https://... або domain.com (посилання) *"
                 autoFocus
                 className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
               />

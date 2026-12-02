@@ -23,6 +23,7 @@ import type {
   QuestionDrillItem,
   SingleTranslationCheckResult,
   TutorFeedbackItem,
+  TutorFeedbackPendingWord,
   WordItem,
 } from '../types/app.ts';
 import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
@@ -40,6 +41,7 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  Copy,
   Edit3,
   FileText,
   FileUp,
@@ -564,6 +566,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [tutorError, setTutorError] = useState<string | null>(null);
   const [tutorSubmitNotice, setTutorSubmitNotice] = useState<string | null>(null);
   const [tutorHistory, setTutorHistory] = useState<TutorFeedbackItem[]>([]);
+  const [latestPendingResult, setLatestPendingResult] = useState<{
+    feedbackId: number;
+    pendingWords: TutorFeedbackPendingWord[];
+    requiredFormat: string;
+  } | null>(null);
+  const [completeInputByFeedbackId, setCompleteInputByFeedbackId] = useState<Record<number, string>>({});
+  const [completingFeedbackId, setCompletingFeedbackId] = useState<number | null>(null);
+  const [completeFeedbackMsg, setCompleteFeedbackMsg] = useState<Record<number, string>>({});
+  const [copiedPromptId, setCopiedPromptId] = useState<number | null>(null);
 
   const loadWorkspaceData = async () => {
     try {
@@ -1122,17 +1133,109 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     }
   };
 
+  const DEFAULT_TUTOR_WORD_FORMAT =
+    '[вираз/слово] — [переклад українською] — [IPA /.../] — [частина мови] — Синоніми: [syn1, syn2] — Антоніми: [ant1, ant2] — Вживання: [коротке пояснення]';
+
+  const buildPendingPromptText = (
+    pending: TutorFeedbackPendingWord[],
+    formatTemplate?: string
+  ) => {
+    const format = formatTemplate || DEFAULT_TUTOR_WORD_FORMAT;
+    const lines = pending.map((pw, i) => {
+      const missingStr = pw.missingFields.join(', ');
+      return `${i + 1}. ${pw.en}${pw.uk ? ` (${pw.uk})` : ''} — бракує: ${missingStr}`;
+    });
+    return `Поверни додаткову інформацію для цих слів у точному форматі списку:\n${format}\n\nСписок слів:\n${lines.join('\n')}`;
+  };
+
+  const handleCopyPendingPrompt = async (
+    feedbackId: number,
+    pending: TutorFeedbackPendingWord[],
+    formatTemplate?: string
+  ) => {
+    const text = buildPendingPromptText(pending, formatTemplate);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPromptId(feedbackId);
+      window.setTimeout(() => {
+        setCopiedPromptId((prev) => (prev === feedbackId ? null : prev));
+      }, 2500);
+    } catch {
+      // Fallback: fill the inline textarea with a pre-filled template so user can copy/edit manually
+      setCompleteInputByFeedbackId((prev) => ({
+        ...prev,
+        [feedbackId]:
+          prev[feedbackId] ||
+          pending
+            .map(
+              (pw) =>
+                `${pw.en} — ${pw.uk || '[переклад українською]'} — ${pw.ipa || '/.../'} — ${pw.partOfSpeech || '[частина мови]'} — Синоніми: [] — Антоніми: [] — Вживання: [коротке пояснення]`
+            )
+            .join('\n'),
+      }));
+    }
+  };
+
+  const handleCompletePendingWords = async (feedbackId: number) => {
+    const rawInput = (completeInputByFeedbackId[feedbackId] || '').trim();
+    if (!rawInput) return;
+    setCompletingFeedbackId(feedbackId);
+    setCompleteFeedbackMsg((prev) => ({ ...prev, [feedbackId]: '' }));
+    try {
+      const res = await apiFetch<{
+        addedWords?: Array<{ en: string }>;
+        remainingPending?: TutorFeedbackPendingWord[];
+        requiredFormat?: string;
+      }>(`/api/tutor-feedback/${feedbackId}/complete-words`, {
+        method: 'POST',
+        body: JSON.stringify({ rawInput }),
+      });
+      const addedCnt = res.addedWords?.length ?? 0;
+      const remCnt = res.remainingPending?.length ?? 0;
+      setCompleteFeedbackMsg((prev) => ({
+        ...prev,
+        [feedbackId]:
+          remCnt > 0
+            ? `Додано до бази: ${addedCnt}. Ще потребують уточнення: ${remCnt}.`
+            : `Готово! Додано ${addedCnt} слів у базу даних.`,
+      }));
+      if (remCnt === 0) {
+        setCompleteInputByFeedbackId((prev) => ({ ...prev, [feedbackId]: '' }));
+        setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
+      } else if (latestPendingResult?.feedbackId === feedbackId) {
+        setLatestPendingResult({
+          feedbackId,
+          pendingWords: res.remainingPending || [],
+          requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
+        });
+      }
+      await loadWorkspaceData();
+      onRefresh();
+    } catch (err: unknown) {
+      setCompleteFeedbackMsg((prev) => ({
+        ...prev,
+        [feedbackId]: err instanceof Error ? err.message : 'Помилка перевірки списку.',
+      }));
+    } finally {
+      setCompletingFeedbackId(null);
+    }
+  };
+
   const submitTutorFeedbackText = async (rawText: string) => {
     if (!rawText.trim()) return;
     setTutorAnalyzing(true);
     setTutorError(null);
     setTutorSubmitNotice(null);
+    setLatestPendingResult(null);
     try {
       const res = await apiFetch<{
+        feedback?: TutorFeedbackItem;
         foundCount?: number;
         processedCount?: number;
         skippedPreviousCount?: number;
         addedWords?: Array<{ en: string }>;
+        pendingWords?: TutorFeedbackPendingWord[];
+        requiredFormat?: string;
       }>('/api/tutor-feedback', {
         method: 'POST',
         body: JSON.stringify({ rawText: rawText.trim() }),
@@ -1140,11 +1243,23 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       const found = res.foundCount ?? res.addedWords?.length ?? 0;
       const processed = res.processedCount ?? res.addedWords?.length ?? 0;
       const skipped = res.skippedPreviousCount ?? 0;
+      const pendingList = res.pendingWords || [];
       setTutorSubmitNotice(
-        `Found: ${found} · Added/Updated: ${processed}${
-          skipped > 0 ? ` · Skipped known: ${skipped}` : ''
+        `Знайдено: ${found} · Додано в базу: ${processed}${
+          skipped > 0 ? ` · Вже були в базі: ${skipped}` : ''
+        }${
+          pendingList.length > 0
+            ? ` · Очікують додаткової інформації (не додані в базу): ${pendingList.length}`
+            : ''
         }.`
       );
+      if (pendingList.length > 0 && res.feedback) {
+        setLatestPendingResult({
+          feedbackId: res.feedback.id,
+          pendingWords: pendingList,
+          requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
+        });
+      }
       setTutorInput('');
       setUploadedFileName(null);
       await loadWorkspaceData();
@@ -3331,6 +3446,56 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               <Sparkles className="h-4 w-4" />
               {tutorAnalyzing ? 'Analyzing...' : 'Analyze & Import Feedback'}
             </button>
+
+            {latestPendingResult && latestPendingResult.pendingWords.length > 0 && (
+              <div className="rounded-xl border border-amber-700/80 bg-amber-950/35 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-amber-200">
+                      Слова, для яких потрібна додаткова інформація ({latestPendingResult.pendingWords.length})
+                    </p>
+                    <p className="text-[11px] text-amber-100/85 mt-0.5">
+                      Вони поки не додані в базу даних. Поверни список у такому форматі:
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyPendingPrompt(
+                        latestPendingResult.feedbackId,
+                        latestPendingResult.pendingWords,
+                        latestPendingResult.requiredFormat
+                      )
+                    }
+                    className="min-h-[30px] inline-flex items-center gap-1 rounded-lg border border-amber-600/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedPromptId === latestPendingResult.feedbackId ? 'Скопійовано!' : 'Копіювати список + формат'}
+                  </button>
+                </div>
+
+                <ul className="space-y-1 text-xs text-slate-200">
+                  {latestPendingResult.pendingWords.map((pw, idx) => (
+                    <li key={`${pw.en}-${idx}`} className="rounded-lg bg-slate-950/70 px-2.5 py-1.5 border border-slate-800">
+                      <span className="font-bold text-slate-100">{pw.en}</span>
+                      {pw.uk ? <span className="text-slate-300"> — {pw.uk}</span> : null}
+                      <span className="block text-[11px] text-amber-300 mt-0.5">
+                        Бракує: {pw.missingFields.join(', ')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="rounded-lg bg-slate-950 p-2.5 border border-slate-800">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                    Формат списку для повернення:
+                  </p>
+                  <code className="block text-[11px] text-emerald-300 break-words leading-relaxed">
+                    {latestPendingResult.requiredFormat}
+                  </code>
+                </div>
+              </div>
+            )}
           </form>
 
           {/* Right Column: All Mistakes + Analyzed Feedback History */}
@@ -3516,9 +3681,99 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         </div>
                       )}
 
+                      {fb.pendingWordsJson && fb.pendingWordsJson.length > 0 && (
+                        <div className="rounded-xl border border-amber-800/80 bg-amber-950/25 p-3.5 text-xs space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="font-bold text-amber-200">
+                                Очікують додаткової інформації ({fb.pendingWordsJson.length})
+                              </p>
+                              <p className="text-[11px] text-amber-100/80 mt-0.5">
+                                Ці слова збережені у фідбеку, але НЕ додані до словника без повних даних.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyPendingPrompt(
+                                  fb.id,
+                                  fb.pendingWordsJson || [],
+                                  fb.requiredFormatTemplate
+                                )
+                              }
+                              className="min-h-[30px] inline-flex items-center gap-1 rounded-lg border border-amber-700/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
+                            >
+                              <Copy className="h-3 w-3" />
+                              {copiedPromptId === fb.id ? 'Скопійовано!' : 'Копіювати список + формат'}
+                            </button>
+                          </div>
+
+                          <ul className="space-y-1">
+                            {fb.pendingWordsJson.map((pw, idx) => (
+                              <li
+                                key={`${pw.en}-${idx}`}
+                                className="rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5"
+                              >
+                                <span className="font-semibold text-slate-100">{pw.en}</span>
+                                {pw.uk ? <span className="text-slate-300"> — {pw.uk}</span> : null}
+                                <span className="block text-[11px] text-amber-300 mt-0.5">
+                                  Потрібно: {pw.missingFields.join(', ')}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+
+                          <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                              Формат повернення списку:
+                            </p>
+                            <code className="block text-[11px] text-emerald-300 break-words leading-relaxed">
+                              {fb.requiredFormatTemplate || DEFAULT_TUTOR_WORD_FORMAT}
+                            </code>
+                          </div>
+
+                          <div className="space-y-2 pt-1">
+                            <textarea
+                              rows={3}
+                              value={completeInputByFeedbackId[fb.id] || ''}
+                              onChange={(e) =>
+                                setCompleteInputByFeedbackId((prev) => ({
+                                  ...prev,
+                                  [fb.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Встав доповнений список у вказаному форматі, щоб додати ці слова в базу..."
+                              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 font-mono-script text-xs text-slate-100 placeholder:text-slate-500"
+                            />
+                            {completeFeedbackMsg[fb.id] && (
+                              <p className="text-[11px] font-semibold text-emerald-300">
+                                {completeFeedbackMsg[fb.id]}
+                              </p>
+                            )}
+                            <button
+                              type="button"
+                              disabled={
+                                completingFeedbackId === fb.id ||
+                                !(completeInputByFeedbackId[fb.id] || '').trim()
+                              }
+                              onClick={() => void handleCompletePendingWords(fb.id)}
+                              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              {completingFeedbackId === fb.id
+                                ? 'Додавання...'
+                                : 'Доповнити й додати в базу'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <div className="rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 tabular-nums">
                         Found: {foundCnt} · Processed: {processedCnt}
                         {skippedCnt > 0 ? ` · Skipped known: ${skippedCnt}` : ''}
+                        {(fb.pendingWordsJson?.length ?? 0) > 0
+                          ? ` · Pending info: ${fb.pendingWordsJson?.length}`
+                          : ''}
                       </div>
                     </article>
                   );

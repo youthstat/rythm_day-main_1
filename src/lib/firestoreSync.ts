@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   serverTimestamp,
   setDoc,
@@ -11,13 +12,36 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 import type { LocalStoreState } from './localStore.ts';
-import type { WordItem } from '../types/app.ts';
+import type { TutorFeedbackItem, WordItem } from '../types/app.ts';
 import { buildWordShards, dedupeWords, mergeWordShards } from './wordShards.ts';
+import { stripToTermKey, wordDuplicateKey } from './wordEntryParser.ts';
 
 const WORD_GROUPS = 'wordGroups';
 
 /** docId групи → JSON її слів, як воно зараз у хмарі (щоб писати лише змінені групи). */
 let groupCache: Map<string, string> | null = null;
+let lastCloudError: string | null = null;
+let cloudSyncListeners: Array<(status: { error: string | null; syncing: boolean }) => void> = [];
+
+export function getLastCloudSyncError(): string | null {
+  return lastCloudError;
+}
+
+export function subscribeCloudSyncStatus(
+  listener: (status: { error: string | null; syncing: boolean }) => void
+): () => void {
+  cloudSyncListeners.push(listener);
+  return () => {
+    cloudSyncListeners = cloudSyncListeners.filter((l) => l !== listener);
+  };
+}
+
+function notifyCloudSyncListeners(error: string | null, syncing: boolean) {
+  lastCloudError = error;
+  for (const l of cloudSyncListeners) {
+    l({ error, syncing });
+  }
+}
 
 async function readWordGroups(user: User): Promise<WordItem[][]> {
   const path = `users/${user.uid}/${WORD_GROUPS}`;
@@ -49,7 +73,7 @@ async function writeWordGroups(user: User, words: WordItem[]): Promise<void> {
     if (cache.get(id) !== json) ops.push({ id, json, list });
   }
   for (const id of cache.keys()) {
-    if (!shards.has(id)) ops.push({ id }); // група спорожніла — видаляємо документ
+    if (!shards.has(id)) ops.push({ id });
   }
 
   for (let i = 0; i < ops.length; i += 400) {
@@ -137,113 +161,247 @@ export async function ensureUserProfileDoc(user: User): Promise<void> {
   }
 }
 
+function mergeWordsKeepingProgress(
+  cloudWords: WordItem[],
+  localWords: WordItem[],
+  deletedWordKeys: string[]
+): WordItem[] {
+  const deletedSet = new Set(deletedWordKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
+  const byKey = new Map<string, WordItem>();
+
+  const isDeleted = (w: WordItem) => {
+    const tKey = stripToTermKey(w.en);
+    const pKey = wordDuplicateKey(w.en, w.partOfSpeech);
+    return deletedSet.has(tKey) || deletedSet.has(pKey);
+  };
+
+  const mergeOne = (w: WordItem) => {
+    if (!w?.en?.trim() || isDeleted(w)) return;
+    const key = wordDuplicateKey(w.en, w.partOfSpeech);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, w);
+      return;
+    }
+    const prevReps = prev.repetitionCount ?? prev.card?.reps ?? 0;
+    const curReps = w.repetitionCount ?? w.card?.reps ?? 0;
+    const primary = curReps > prevReps ? w : prev;
+    const secondary = primary === w ? prev : w;
+
+    const mergedCorrectDays = Array.from(
+      new Set([...(primary.correctDaysJson || []), ...(secondary.correctDaysJson || [])])
+    );
+    const mergedErrorDates = Array.from(
+      new Set([...(primary.recentErrorDatesJson || []), ...(secondary.recentErrorDatesJson || [])])
+    );
+    byKey.set(key, {
+      ...secondary,
+      ...primary,
+      repetitionCount: Math.max(prevReps, curReps),
+      correctDaysJson: mergedCorrectDays,
+      recentErrorDatesJson: mergedErrorDates,
+    });
+  };
+
+  for (const w of cloudWords) mergeOne(w);
+  for (const w of localWords) mergeOne(w);
+
+  return dedupeWords(Array.from(byKey.values()).sort((a, b) => b.id - a.id));
+}
+
+function mergeFeedbackLists(
+  cloudList: TutorFeedbackItem[] = [],
+  localList: TutorFeedbackItem[] = []
+): TutorFeedbackItem[] {
+  const seen = new Map<string, TutorFeedbackItem>();
+  const keyOf = (f: TutorFeedbackItem) =>
+    `${f.date}::${(f.rawText || '').trim().slice(0, 120).toLowerCase()}`;
+
+  for (const f of [...cloudList, ...localList]) {
+    if (!f) continue;
+    const k = keyOf(f);
+    const prev = seen.get(k);
+    if (!prev) {
+      seen.set(k, f);
+    } else {
+      const prevPending = prev.pendingWordsJson?.length ?? 0;
+      const curPending = f.pendingWordsJson?.length ?? 0;
+      const prevAdded = prev.wordsToAddJson?.length ?? 0;
+      const curAdded = f.wordsToAddJson?.length ?? 0;
+      if (curAdded > prevAdded || (curAdded === prevAdded && curPending < prevPending)) {
+        seen.set(k, f);
+      }
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => b.id - a.id);
+}
+
 export async function loadCloudAppState(
   user: User,
   localState: LocalStoreState
 ): Promise<LocalStoreState> {
-  await ensureUserProfileDoc(user);
-
-  const path = `users/${user.uid}/appState/main`;
-  const stateRef = doc(db, 'users', user.uid, 'appState', 'main');
-
-  let snap;
+  notifyCloudSyncListeners(null, true);
   try {
-    snap = await getDoc(stateRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
+    const path = `users/${user.uid}/appState/main`;
+    const stateRef = doc(db, 'users', user.uid, 'appState', 'main');
 
-  // Слова лежать в окремих документах-групах (users/{uid}/wordGroups/*).
-  const groupLists = await readWordGroups(user);
+    await ensureUserProfileDoc(user);
 
-  if (snap.exists()) {
-    const docData = snap.data() as { state?: LocalStoreState; wordsSharded?: boolean };
-    if (docData?.state && typeof docData.state === 'object') {
-      const legacyWords = Array.isArray(docData.state.words) ? docData.state.words : [];
-      // Старий формат: усі слова були всередині основного документа → мігруємо в групи.
-      const needsMigration = !docData.wordsSharded && legacyWords.length > 0;
-      const words = needsMigration ? dedupeWords(legacyWords) : mergeWordShards(groupLists);
-
-      const merged: LocalStoreState = {
-        ...localState,
-        ...docData.state,
-        words,
-        user: {
-          ...localState.user,
-          ...docData.state.user,
-          uid: user.uid,
-          email: user.email || docData.state.user?.email || localState.user.email,
-          displayName:
-            user.displayName ||
-            docData.state.user?.displayName ||
-            localState.user.displayName,
-        },
-      };
-
-      if (needsMigration) {
-        try {
-          await runWrite(user, merged);
-        } catch (err) {
-          console.error('Міграцію словника в групи не завершено:', err);
-        }
+    let snap;
+    try {
+      snap = await getDocFromServer(stateRef);
+    } catch {
+      try {
+        snap = await getDoc(stateRef);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
       }
-      return merged;
     }
+
+    const groupLists = await readWordGroups(user);
+
+    if (snap && snap.exists()) {
+      const docData = snap.data() as { state?: LocalStoreState; wordsSharded?: boolean };
+      if (docData?.state && typeof docData.state === 'object') {
+        const legacyWords = Array.isArray(docData.state.words) ? docData.state.words : [];
+        const needsMigration = !docData.wordsSharded && legacyWords.length > 0;
+        const cloudWords = needsMigration ? dedupeWords(legacyWords) : mergeWordShards(groupLists);
+
+        const cloudDeleted = Array.isArray(docData.state.deletedWordKeys)
+          ? docData.state.deletedWordKeys
+          : [];
+        const localDeleted = Array.isArray(localState.deletedWordKeys)
+          ? localState.deletedWordKeys
+          : [];
+        const mergedDeleted = Array.from(new Set([...cloudDeleted, ...localDeleted]));
+
+        const mergedWords = mergeWordsKeepingProgress(
+          cloudWords,
+          localState.words || [],
+          mergedDeleted
+        );
+        const mergedFeedbacks = mergeFeedbackLists(
+          docData.state.tutorFeedbacks || [],
+          localState.tutorFeedbacks || []
+        );
+
+        const merged: LocalStoreState = {
+          ...localState,
+          ...docData.state,
+          words: mergedWords,
+          deletedWordKeys: mergedDeleted,
+          tutorFeedbacks: mergedFeedbacks,
+          nextId: Math.max(
+            localState.nextId || 100,
+            docData.state.nextId || 100,
+            ...mergedWords.map((w) => w.id || 0),
+            ...mergedFeedbacks.map((f) => f.id || 0)
+          ),
+          user: {
+            ...localState.user,
+            ...docData.state.user,
+            uid: user.uid,
+            email: user.email || docData.state.user?.email || localState.user.email,
+            displayName:
+              user.displayName ||
+              docData.state.user?.displayName ||
+              localState.user.displayName,
+          },
+        };
+
+        if (
+          needsMigration ||
+          mergedWords.length !== cloudWords.length ||
+          mergedFeedbacks.length !== (docData.state.tutorFeedbacks || []).length ||
+          mergedDeleted.length !== cloudDeleted.length
+        ) {
+          await runWrite(user, merged);
+        }
+        notifyCloudSyncListeners(null, false);
+        return merged;
+      }
+    }
+
+    const initialForUser: LocalStoreState = {
+      ...localState,
+      words: dedupeWords(localState.words || []),
+      deletedWordKeys: localState.deletedWordKeys || [],
+      user: {
+        ...localState.user,
+        uid: user.uid,
+        email: user.email || localState.user.email,
+        displayName: user.displayName || localState.user.displayName,
+      },
+    };
+
+    await runWrite(user, initialForUser);
+    notifyCloudSyncListeners(null, false);
+    return initialForUser;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    notifyCloudSyncListeners(msg, false);
+    throw err;
   }
-
-  const initialForUser: LocalStoreState = {
-    ...localState,
-    words: dedupeWords(localState.words || []),
-    user: {
-      ...localState.user,
-      uid: user.uid,
-      email: user.email || localState.user.email,
-      displayName: user.displayName || localState.user.displayName,
-    },
-  };
-
-  await runWrite(user, initialForUser);
-  return initialForUser;
 }
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingState: LocalStoreState | null = null;
 let writeChain: Promise<void> = Promise.resolve();
 
-/** Записи йдуть строго по черзі, щоб не перетиналися. */
 function runWrite(user: User, state: LocalStoreState): Promise<void> {
-  const next = writeChain.then(() => writeCloudAppState(user, state));
+  const next = writeChain.then(async () => {
+    notifyCloudSyncListeners(null, true);
+    try {
+      await writeCloudAppState(user, state);
+      notifyCloudSyncListeners(null, false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      notifyCloudSyncListeners(msg, false);
+      throw err;
+    }
+  });
   writeChain = next.catch(() => undefined);
   return next;
 }
 
-export function queueCloudAppStateSave(state: LocalStoreState) {
+export function queueCloudAppStateSave(state: LocalStoreState, immediate = false) {
   const user = auth.currentUser;
   if (!user) return;
 
   pendingState = state;
   if (syncTimer) {
     clearTimeout(syncTimer);
+    syncTimer = null;
   }
+
+  if (immediate) {
+    const snapshot = pendingState;
+    pendingState = null;
+    void runWrite(user, snapshot).catch((err) => {
+      pendingState = snapshot;
+      console.error('Immediate cloud sync failed:', err);
+    });
+    return;
+  }
+
   syncTimer = setTimeout(() => {
     syncTimer = null;
     const snapshot = pendingState;
     pendingState = null;
     if (!snapshot || !auth.currentUser) return;
     void runWrite(auth.currentUser, snapshot).catch((err) => {
+      pendingState = snapshot;
       console.error('Cloud sync failed:', err);
     });
-  }, 600);
+  }, 450);
 }
 
 async function writeCloudAppState(user: User, state: LocalStoreState): Promise<void> {
   const path = `users/${user.uid}/appState/main`;
   const stateRef = doc(db, 'users', user.uid, 'appState', 'main');
 
-  // 1) слова → окремі групи (пишуться лише змінені)
   await writeWordGroups(user, dedupeWords(state.words || []));
 
-  // 2) решта стану (без слів) → основний документ
   const cleanState = stripUndefined({
     ...state,
     words: [],
@@ -280,8 +438,7 @@ async function writeCloudAppState(user: User, state: LocalStoreState): Promise<v
   }
 }
 
-/** Негайно відправляє відкладені зміни (викликається при закритті/згортанні вкладки). */
-export function flushCloudAppStateSave() {
+export async function flushCloudAppStateSave(): Promise<void> {
   const user = auth.currentUser;
   if (!user || !pendingState) return;
   if (syncTimer) {
@@ -290,14 +447,24 @@ export function flushCloudAppStateSave() {
   }
   const snapshot = pendingState;
   pendingState = null;
-  void runWrite(user, snapshot).catch((err) => {
+  try {
+    await runWrite(user, snapshot);
+  } catch (err) {
+    pendingState = snapshot;
     console.error('Cloud flush failed:', err);
-  });
+  }
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flushCloudAppStateSave);
+  window.addEventListener('pagehide', () => {
+    void flushCloudAppStateSave();
+  });
+  window.addEventListener('online', () => {
+    void flushCloudAppStateSave();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushCloudAppStateSave();
+    if (document.visibilityState === 'hidden') {
+      void flushCloudAppStateSave();
+    }
   });
 }

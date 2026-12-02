@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { signInOwner } from './lib/ownerAuth.ts';
+import {
+  getLastCloudAuthError,
+  signInOwner,
+  signInWithGoogleAccount,
+} from './lib/ownerAuth.ts';
 import { apiFetch, speakEnglishWord } from './lib/api.ts';
+import { auth } from './lib/firebase.ts';
+import {
+  flushCloudAppStateSave,
+  getLastCloudSyncError,
+  subscribeCloudSyncStatus,
+} from './lib/firestoreSync.ts';
 import { hydrateLocalStoreFromCloud } from './lib/localStore.ts';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
@@ -53,6 +63,9 @@ type HomeSubTrack = 'yoga' | 'debates' | 'self_dev' | null;
 export default function App() {
   const [unlocked, setUnlocked] = useState<boolean>(() => isUnlocked());
   const [cloud, setCloud] = useState<'connecting' | 'online' | 'offline'>('connecting');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [showCloudModal, setShowCloudModal] = useState(false);
+  const [cloudSigningIn, setCloudSigningIn] = useState(false);
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [loadingDash, setLoadingDash] = useState(false);
   const [dashError, setDashError] = useState<string | null>(null);
@@ -77,9 +90,24 @@ export default function App() {
   const [notifQuickStatus, setNotifQuickStatus] = useState<string | null>(null);
   const [processingReminderWord, setProcessingReminderWord] = useState(false);
   const schedulingLockRef = useRef(false);
+  const dashboardRef = useRef<DashboardResponse | null>(null);
+  const runReminderCheckRef = useRef<(forceTest?: boolean, override?: NotificationSettings) => Promise<void>>(
+    async () => {}
+  );
+
+  useEffect(() => {
+    dashboardRef.current = dashboard;
+  }, [dashboard]);
 
   useEffect(() => {
     document.documentElement.classList.add('dark');
+    return subscribeCloudSyncStatus(({ error }) => {
+      if (error) {
+        setCloudError(error);
+      } else {
+        setCloudError(null);
+      }
+    });
   }, []);
 
   const openWordFromNotification = useCallback((wordId: number) => {
@@ -95,9 +123,20 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const repeatParam = Number(params.get('repeatWordId'));
+    const repeatAction = params.get('repeatAction');
     if (Number.isFinite(repeatParam) && repeatParam > 0) {
-      openWordFromNotification(repeatParam);
+      if (repeatAction === 'got_it') {
+        void apiFetch(`/api/cards/${repeatParam}/review`, {
+          method: 'POST',
+          body: JSON.stringify({ rating: 4 }),
+        }).catch(() => undefined);
+      } else if (repeatAction === 'next_word') {
+        setTimeout(() => void runReminderCheckRef.current(true), 500);
+      } else {
+        openWordFromNotification(repeatParam);
+      }
       params.delete('repeatWordId');
+      params.delete('repeatAction');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       history.replaceState(null, '', nextUrl);
@@ -119,6 +158,19 @@ export default function App() {
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type === 'OPEN_REPEAT_WORD' && event.data?.wordId) {
         openWordFromNotification(Number(event.data.wordId));
+      } else if (event.data?.type === 'REPEAT_WORD_ACTION') {
+        const wId = Number(event.data?.wordId);
+        const action = String(event.data?.action || '');
+        if (action === 'got_it' && Number.isFinite(wId) && wId > 0) {
+          void apiFetch(`/api/cards/${wId}/review`, {
+            method: 'POST',
+            body: JSON.stringify({ rating: 4 }),
+          }).then(() => {
+            setInAppReminder((prev) => (prev?.word.id === wId ? null : prev));
+          });
+        } else if (action === 'next_word') {
+          void runReminderCheckRef.current(true);
+        }
       }
     };
     if ('serviceWorker' in navigator) {
@@ -146,6 +198,51 @@ export default function App() {
     }
   }, []);
 
+  const connectCloudSession = useCallback(async () => {
+    setCloud('connecting');
+    setCloudError(null);
+    const user = await signInOwner();
+    if (user) {
+      try {
+        await hydrateLocalStoreFromCloud(user);
+        setCloud('online');
+        setCloudError(null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to sync from Firestore';
+        console.error('Failed to sync from Firestore:', err);
+        setCloud('offline');
+        setCloudError(getLastCloudSyncError() || msg);
+      }
+    } else {
+      setCloud('offline');
+      setCloudError(getLastCloudAuthError());
+    }
+    await fetchDashboard();
+  }, [fetchDashboard]);
+
+  const handleGoogleCloudConnect = async () => {
+    setCloudSigningIn(true);
+    setCloudError(null);
+    try {
+      const res = await signInWithGoogleAccount();
+      if (res.user) {
+        await hydrateLocalStoreFromCloud(res.user);
+        setCloud('online');
+        setCloudError(null);
+        await fetchDashboard();
+        setShowCloudModal(false);
+      } else {
+        setCloud('offline');
+        setCloudError(res.error);
+      }
+    } catch (err) {
+      setCloud('offline');
+      setCloudError(err instanceof Error ? err.message : 'Не вдалося синхронізуватися з Firebase');
+    } finally {
+      setCloudSigningIn(false);
+    }
+  };
+
   useEffect(() => {
     if (!unlocked) {
       setDashboard(null);
@@ -154,40 +251,29 @@ export default function App() {
 
     let cancelled = false;
     (async () => {
-      setCloud('connecting');
-      const user = await signInOwner();
-      if (cancelled) return;
-      if (user) {
-        try {
-          await hydrateLocalStoreFromCloud(user);
-          if (!cancelled) setCloud('online');
-        } catch (err) {
-          console.error('Failed to sync from Firestore:', err);
-          if (!cancelled) setCloud('offline');
-        }
-      } else {
-        setCloud('offline');
-      }
       if (!cancelled) {
-        await fetchDashboard();
+        await connectCloudSession();
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [unlocked, fetchDashboard]);
+  }, [unlocked, connectCloudSession]);
 
   const runReminderCheck = useCallback(
     async (forceTest = false, overrideSettings?: NotificationSettings) => {
-      if (!dashboard || schedulingLockRef.current) return;
+      const currentDash = dashboardRef.current;
+      if (!currentDash || schedulingLockRef.current) return;
       const settings = normalizeNotificationSettings(
-        overrideSettings || dashboard.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS
+        overrideSettings ||
+          currentDash.user.notificationSettingsJson ||
+          DEFAULT_NOTIFICATION_SETTINGS
       );
 
       if (!forceTest) {
         if (!settings.enabled) return;
-        if (!isWithinActiveHours(settings, dashboard.user.timezone)) return;
+        if (!isWithinActiveHours(settings, currentDash.user.timezone)) return;
         if (!isIntervalElapsed(settings)) return;
       }
 
@@ -197,7 +283,7 @@ export default function App() {
         const { word, nextShownIds } = pickNextReminderWord(
           words,
           settings.shownWordIds,
-          dashboard.today
+          currentDash.today
         );
 
         if (!word) {
@@ -232,7 +318,8 @@ export default function App() {
         await dispatchWordReminderNotification(
           word,
           settings.showTranslationInNotification,
-          openWordFromNotification
+          openWordFromNotification,
+          settings.stickyPinnedMode !== false
         );
 
         setInAppReminder({
@@ -243,8 +330,12 @@ export default function App() {
         schedulingLockRef.current = false;
       }
     },
-    [dashboard, openWordFromNotification]
+    [openWordFromNotification]
   );
+
+  useEffect(() => {
+    runReminderCheckRef.current = runReminderCheck;
+  }, [runReminderCheck]);
 
   const currentNotifSettings = normalizeNotificationSettings(
     dashboard?.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS
@@ -326,25 +417,34 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!unlocked || !dashboard) return;
-    void runReminderCheck(false);
+    if (!unlocked) return;
+
+    const timerInit = window.setTimeout(() => {
+      void runReminderCheckRef.current(false);
+    }, 800);
 
     const intervalId = window.setInterval(() => {
-      void runReminderCheck(false);
-    }, 30_000);
+      void runReminderCheckRef.current(false);
+    }, 15_000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void runReminderCheck(false);
+        void runReminderCheckRef.current(false);
       }
     };
+    const onFocus = () => {
+      void runReminderCheckRef.current(false);
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
 
     return () => {
+      window.clearTimeout(timerInit);
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
-  }, [unlocked, dashboard, runReminderCheck]);
+  }, [unlocked]);
 
   if (!unlocked) {
     return <AuthScreen onUnlock={() => setUnlocked(true)} />;
@@ -403,8 +503,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 lg:pb-8">
-      {/* Top Bar: Plain App Title + Desktop Nav + Notifications Bell */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md">
+      {/* Top Bar: Plain App Title + Desktop Nav + Notifications Bell (Safe-Area Aware for iOS Home Screen) */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
           <button
             type="button"
@@ -484,7 +584,7 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Right: Notifications Bell + Cloud sync dot + Desktop Gear icon */}
+          {/* Right: Notifications Bell + Clickable Cloud Sync Dot + Desktop Gear icon */}
           <div className="flex items-center gap-2 shrink-0">
             {dashboard && (
               <button
@@ -513,22 +613,33 @@ export default function App() {
               </button>
             )}
 
-            <span
+            <button
+              type="button"
+              onClick={() => setShowCloudModal(true)}
+              aria-label="Firebase cloud sync status"
               title={
                 cloud === 'online'
                   ? 'Firebase cloud sync active'
                   : cloud === 'connecting'
-                    ? 'Connecting...'
-                    : 'Offline local mode'
+                    ? 'Connecting to Firebase...'
+                    : 'Firebase offline / Sign in to sync'
               }
-              className={`h-2 w-2 rounded-full ${
-                cloud === 'online'
-                  ? 'bg-emerald-400'
-                  : cloud === 'connecting'
-                    ? 'bg-slate-400'
-                    : 'bg-amber-400'
-              }`}
-            />
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/60 px-2.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  cloud === 'online'
+                    ? 'bg-emerald-400'
+                    : cloud === 'connecting'
+                      ? 'bg-slate-400 animate-pulse'
+                      : 'bg-amber-400'
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {cloud === 'online' ? 'Cloud' : cloud === 'connecting' ? 'Sync...' : 'Local'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => navigateModule('settings')}
@@ -740,12 +851,18 @@ export default function App() {
             {activeModule === 'settings' && (
               <SettingsView
                 dashboard={dashboard}
+                cloudStatus={cloud}
+                cloudError={cloudError}
+                cloudSigningIn={cloudSigningIn}
+                onGoogleCloudSignIn={handleGoogleCloudConnect}
+                onSyncNow={connectCloudSession}
                 onRefresh={fetchDashboard}
                 onOpenDeveloperWindow={() => setDevWindowOpen(true)}
                 onTestNotification={(settings) => runReminderCheck(true, settings)}
                 onSignOut={() => {
                   setUnlocked(false);
                   setDashboard(null);
+                  setCloud('offline');
                 }}
               />
             )}
@@ -756,7 +873,7 @@ export default function App() {
       {/* Quick Word Reminders Modal */}
       {showNotifQuickModal && dashboard && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 pb-safe space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
@@ -854,6 +971,29 @@ export default function App() {
               </span>
             </button>
 
+            <button
+              type="button"
+              disabled={notifConnecting}
+              onClick={() =>
+                void updateQuickNotifSettings({
+                  stickyPinnedMode: currentNotifSettings.stickyPinnedMode === false,
+                })
+              }
+              className="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-left"
+            >
+              <div>
+                <span className="block text-xs font-medium text-slate-200">
+                  Закріплювати у панелі сповіщень
+                </span>
+                <span className="block text-[11px] text-slate-400">
+                  На Android / Desktop тримає картку в шторці до відповіді
+                </span>
+              </div>
+              <span className="text-xs font-bold text-emerald-400">
+                {currentNotifSettings.stickyPinnedMode !== false ? 'On' : 'Off'}
+              </span>
+            </button>
+
             {notifQuickStatus && (
               <p className="text-xs font-medium text-emerald-400">{notifQuickStatus}</p>
             )}
@@ -879,6 +1019,69 @@ export default function App() {
                 className="min-h-[42px] rounded-xl border border-slate-700 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
               >
                 More Settings
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Firebase Cloud Sync Status Modal */}
+      {showCloudModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 pb-safe space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-50">Firebase Хмара</h2>
+              <button
+                type="button"
+                onClick={() => setShowCloudModal(false)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1.5 text-xs">
+              <p className="text-slate-200 font-semibold">
+                Статус:{' '}
+                <span className={cloud === 'online' ? 'text-emerald-400' : 'text-amber-300'}>
+                  {cloud === 'online'
+                    ? `Підключено (${auth.currentUser?.email || 'Firebase'})`
+                    : cloud === 'connecting'
+                      ? 'Підключення...'
+                      : 'Локальний режим (немає Firebase-сесії)'}
+                </span>
+              </p>
+              {cloudError && (
+                <p className="text-rose-300 leading-relaxed">{cloudError}</p>
+              )}
+              <p className="text-slate-400 leading-relaxed">
+                Усі слова, видалення, прогрес повторень і фідбеки синхронізуються у Firestore після входу в Firebase-акаунт.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={cloudSigningIn}
+                onClick={() => void handleGoogleCloudConnect()}
+                className="min-h-[42px] w-full rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              >
+                {cloudSigningIn
+                  ? 'Підключення Google...'
+                  : cloud === 'online'
+                    ? 'Змінити Google-акаунт'
+                    : 'Увійти через Google (Firebase)'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await flushCloudAppStateSave();
+                  await connectCloudSession();
+                }}
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                Синхронізувати зараз
               </button>
             </div>
           </div>

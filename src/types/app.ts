@@ -29,6 +29,7 @@ export interface NotificationSettings {
   activeStartTime: string;
   activeEndTime: string;
   showTranslationInNotification: boolean;
+  stickyPinnedMode?: boolean;
   lastNotificationAt: string | null;
   shownWordIds: number[];
 }
@@ -250,6 +251,16 @@ export interface TutorRuleItem {
   drillEn: string;
 }
 
+export interface TutorFeedbackPendingWord {
+  en: string;
+  uk?: string;
+  ipa?: string;
+  partOfSpeech?: string;
+  reasonUk: string;
+  exampleEn?: string;
+  missingFields: string[];
+}
+
 export interface TutorFeedbackItem {
   id: number;
   date: string;
@@ -261,6 +272,8 @@ export interface TutorFeedbackItem {
   recommendationsJson: string[] | null;
   wordsToRepeatJson: string[] | null;
   wordsToAddJson: TutorFeedbackWordToAdd[] | null;
+  pendingWordsJson?: TutorFeedbackPendingWord[] | null;
+  requiredFormatTemplate?: string;
   rulesJson?: TutorRuleItem[] | null;
   foundCount?: number;
   processedCount?: number;
