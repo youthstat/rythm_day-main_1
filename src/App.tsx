@@ -1,12 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { signInOwner } from './lib/ownerAuth.ts';
 import { apiFetch } from './lib/api.ts';
 import { hydrateLocalStoreFromCloud } from './lib/localStore.ts';
-import type { DashboardResponse } from './types/app.ts';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  dispatchWordReminderNotification,
+  isIntervalElapsed,
+  isWithinActiveHours,
+  normalizeNotificationSettings,
+  pickNextReminderWord,
+} from './lib/notifications.ts';
+import type { DashboardResponse, NotificationSettings, WordItem } from './types/app.ts';
 import { AuthScreen, isUnlocked } from './components/AuthScreen.tsx';
 import { TodayView } from './components/TodayView.tsx';
-import { DictionaryView } from './components/DictionaryView.tsx';
-import { EnglishWorkspace, type EnglishTab } from './components/EnglishWorkspace.tsx';
+import {
+  EnglishWorkspace,
+  type EnglishOuterTab,
+  type EnglishTab,
+  type EnglishTaskMode,
+} from './components/EnglishWorkspace.tsx';
 import { DebatesWorkspace } from './components/DebatesWorkspace.tsx';
 import { SelfDevWorkspace } from './components/SelfDevWorkspace.tsx';
 import { ScreenwritingWorkspace } from './components/ScreenwritingWorkspace.tsx';
@@ -14,17 +26,20 @@ import { ProgressView } from './components/ProgressView.tsx';
 import { NotesView } from './components/NotesView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { DeveloperWindowModal } from './components/DeveloperWindowModal.tsx';
+import { QuickAddContextModal, type QuickAddKind } from './components/QuickAddContextModal.tsx';
 import { OfflineIndicator } from './hooks/usePWAInstall.tsx';
 import {
-  BookMarked,
-  CalendarCheck2,
+  Bell,
   FileText,
+  Home,
+  Plus,
   Settings,
   TrendingUp,
+  X,
 } from 'lucide-react';
 
-type MainTab = 'today' | 'dictionary' | 'progress' | 'notes' | 'settings';
-type SubTrack = 'english' | 'debates' | 'self_dev' | 'screenwriting' | null;
+type ActiveModule = 'home' | 'english' | 'screenwriting' | 'notes' | 'progress' | 'settings';
+type HomeSubTrack = 'debates' | 'self_dev' | null;
 
 export default function App() {
   const [unlocked, setUnlocked] = useState<boolean>(() => isUnlocked());
@@ -33,32 +48,86 @@ export default function App() {
   const [loadingDash, setLoadingDash] = useState(false);
   const [dashError, setDashError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<MainTab>('today');
-  const [activeTrack, setActiveTrack] = useState<SubTrack>(null);
-  const [englishInitialTab, setEnglishInitialTab] = useState<EnglishTab>('daily');
+  // Navigation State: Home = TodayView ("сторінка будинку")
+  const [activeModule, setActiveModule] = useState<ActiveModule>('home');
+  const [homeSubTrack, setHomeSubTrack] = useState<HomeSubTrack>(null);
+  const [englishOuterTab, setEnglishOuterTab] = useState<EnglishOuterTab>('tasks');
+  const [englishTaskMode, setEnglishTaskMode] = useState<EnglishTaskMode>('swipes');
+  const [englishInnerTab, setEnglishInnerTab] = useState<EnglishTab>('daily');
   const [deepLinkLessonId, setDeepLinkLessonId] = useState<number | null>(null);
+  const [focusedWordId, setFocusedWordId] = useState<number | null>(null);
+
+  // Quick Add '+' Modal
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [refreshSignal, setRefreshSignal] = useState(0);
   const [devWindowOpen, setDevWindowOpen] = useState(false);
+
+  // In-app reminder banner (used when Safari tab is open or system permission isn't granted)
+  const [inAppReminder, setInAppReminder] = useState<{
+    word: WordItem;
+    showTranslation: boolean;
+  } | null>(null);
+  const [allWordsDoneNotice, setAllWordsDoneNotice] = useState(false);
+  const schedulingLockRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.classList.add('dark');
   }, []);
 
+  const openWordFromNotification = useCallback((wordId: number) => {
+    if (!Number.isFinite(wordId) || wordId <= 0) return;
+    setFocusedWordId(wordId);
+    setHomeSubTrack(null);
+    setActiveModule('english');
+    setEnglishOuterTab('tasks');
+    setEnglishTaskMode('swipes');
+    setInAppReminder(null);
+  }, []);
+
+  // Deep-links: ?repeatWordId=... & #lesson=... & SW postMessage
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const repeatParam = Number(params.get('repeatWordId'));
+    if (Number.isFinite(repeatParam) && repeatParam > 0) {
+      openWordFromNotification(repeatParam);
+      params.delete('repeatWordId');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      history.replaceState(null, '', nextUrl);
+    }
+
     const checkHash = () => {
       const m = window.location.hash.match(/lesson=(\d+)/);
       if (m) {
         setDeepLinkLessonId(Number(m[1]));
-        setActiveTab('today');
-        setActiveTrack('english');
-        setEnglishInitialTab('weekly');
+        setHomeSubTrack(null);
+        setActiveModule('english');
+        setEnglishOuterTab('tasks');
+        setEnglishTaskMode('exercises');
+        setEnglishInnerTab('weekly');
       }
     };
     checkHash();
     window.addEventListener('hashchange', checkHash);
-    return () => window.removeEventListener('hashchange', checkHash);
-  }, []);
 
-  const fetchDashboard = async () => {
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'OPEN_REPEAT_WORD' && event.data?.wordId) {
+        openWordFromNotification(Number(event.data.wordId));
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener('hashchange', checkHash);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [openWordFromNotification]);
+
+  const fetchDashboard = useCallback(async () => {
     setLoadingDash(true);
     setDashError(null);
     try {
@@ -69,7 +138,7 @@ export default function App() {
     } finally {
       setLoadingDash(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!unlocked) {
@@ -101,186 +170,392 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unlocked]);
+  }, [unlocked, fetchDashboard]);
 
-  const navigateTab = (tab: MainTab) => {
-    setActiveTab(tab);
-    setActiveTrack(null);
-    if (window.location.hash) {
-      history.replaceState(null, '', window.location.pathname);
-    }
-  };
+  // Trigger a scheduled or test word reminder
+  const runReminderCheck = useCallback(
+    async (forceTest = false, overrideSettings?: NotificationSettings) => {
+      if (!dashboard || schedulingLockRef.current) return;
+      const settings = normalizeNotificationSettings(
+        overrideSettings || dashboard.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS
+      );
 
-  const openTrack = (
-    target: 'english' | 'debates' | 'self_dev' | 'screenwriting' | 'progress' | 'notes',
-    englishTab: EnglishTab = 'daily'
-  ) => {
-    if (target === 'progress') {
-      navigateTab('progress');
-      return;
-    }
-    if (target === 'notes') {
-      navigateTab('notes');
-      return;
-    }
-    if (target === 'english') {
-      setEnglishInitialTab(englishTab);
-    }
-    setActiveTab('today');
-    setActiveTrack(target);
-  };
+      if (!forceTest) {
+        if (!settings.enabled) return;
+        if (!isWithinActiveHours(settings, dashboard.user.timezone)) return;
+        if (!isIntervalElapsed(settings)) return;
+      }
+
+      schedulingLockRef.current = true;
+      try {
+        const words = await apiFetch<WordItem[]>('/api/words');
+        const { word, nextShownIds } = pickNextReminderWord(
+          words,
+          settings.shownWordIds,
+          dashboard.today
+        );
+
+        if (!word) {
+          if (forceTest) {
+            setAllWordsDoneNotice(true);
+          }
+          return;
+        }
+
+        setAllWordsDoneNotice(false);
+        const nowIso = new Date().toISOString();
+        const updatedSettings: NotificationSettings = {
+          ...settings,
+          lastNotificationAt: nowIso,
+          shownWordIds: nextShownIds,
+        };
+
+        await apiFetch('/api/me', {
+          method: 'PATCH',
+          body: JSON.stringify({ notificationSettingsJson: updatedSettings }),
+        });
+
+        setDashboard((prev) =>
+          prev
+            ? {
+                ...prev,
+                user: { ...prev.user, notificationSettingsJson: updatedSettings },
+              }
+            : prev
+        );
+
+        const delivery = await dispatchWordReminderNotification(
+          word,
+          settings.showTranslationInNotification,
+          openWordFromNotification
+        );
+
+        if (delivery === 'in_app' || forceTest) {
+          setInAppReminder({
+            word,
+            showTranslation: settings.showTranslationInNotification,
+          });
+        }
+      } finally {
+        schedulingLockRef.current = false;
+      }
+    },
+    [dashboard, openWordFromNotification]
+  );
+
+  // Poll every 30s and on tab visibility focus
+  useEffect(() => {
+    if (!unlocked || !dashboard) return;
+    void runReminderCheck(false);
+
+    const intervalId = window.setInterval(() => {
+      void runReminderCheck(false);
+    }, 30_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runReminderCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [unlocked, dashboard, runReminderCheck]);
 
   if (!unlocked) {
     return <AuthScreen onUnlock={() => setUnlocked(true)} />;
   }
 
-  const nextActionTrack = (): 'english' | 'debates' | 'self_dev' | 'screenwriting' => {
-    if (!dashboard) return 'english';
-    if (!dashboard.todayPlan.englishDone) return 'english';
-    if (!dashboard.todayPlan.debatesDone) return 'debates';
-    if (!dashboard.todayPlan.selfDevDone) return 'self_dev';
-    if (!dashboard.todayPlan.scriptDone) return 'screenwriting';
-    return 'english';
+  const navigateModule = (mod: ActiveModule) => {
+    setActiveModule(mod);
+    setHomeSubTrack(null);
+    if (window.location.hash) {
+      history.replaceState(null, '', window.location.pathname);
+    }
   };
 
-  const navItems: Array<{ id: MainTab; label: string; Icon: typeof CalendarCheck2 }> = [
-    { id: 'today', label: 'Сьогодні', Icon: CalendarCheck2 },
-    { id: 'dictionary', label: 'Словник', Icon: BookMarked },
-    { id: 'progress', label: 'Прогрес', Icon: TrendingUp },
-    { id: 'notes', label: 'Нотатки', Icon: FileText },
-    { id: 'settings', label: 'Налаштування', Icon: Settings },
-  ];
+  const openTrackFromHome = (
+    target: 'english' | 'debates' | 'self_dev' | 'screenwriting' | 'progress' | 'notes',
+    englishTab: EnglishTab = 'daily'
+  ) => {
+    if (target === 'progress') {
+      navigateModule('progress');
+      return;
+    }
+    if (target === 'notes') {
+      navigateModule('notes');
+      return;
+    }
+    if (target === 'screenwriting') {
+      navigateModule('screenwriting');
+      return;
+    }
+    if (target === 'english') {
+      setHomeSubTrack(null);
+      setActiveModule('english');
+      setEnglishOuterTab('tasks');
+      if (englishTab === 'daily') {
+        setEnglishTaskMode('swipes');
+      } else {
+        setEnglishTaskMode('exercises');
+        setEnglishInnerTab(englishTab);
+      }
+      return;
+    }
+    setActiveModule('home');
+    setHomeSubTrack(target);
+  };
+
+  const contextQuickAddKind = (): QuickAddKind => {
+    if (activeModule === 'notes') return 'link_note';
+    if (activeModule === 'english' && englishOuterTab === 'dictionary') return 'word';
+    if (activeModule === 'home' || activeModule === 'screenwriting') return 'task';
+    return 'word';
+  };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 md:pb-12">
-      {/* Desktop Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
-          <button
-            onClick={() => navigateTab('today')}
-            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0"
-          >
-            Ритм Дня
-          </button>
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-10">
+      {/* Mobile-First Sticky Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:px-6">
+          {/* Left: Home (Будинок), English, Сценаристика */}
+          <nav aria-label="Основна навігація" className="flex items-center gap-1 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigateModule('home')}
+              title="Home"
+              aria-label="Home"
+              className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeModule === 'home'
+                  ? 'bg-emerald-700/25 text-emerald-300'
+                  : 'text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              <Home className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Home</span>
+            </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => navigateTab(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === item.id && !activeTrack
-                    ? 'text-emerald-700 font-semibold dark:text-emerald-400'
-                    : 'hover:text-slate-900 dark:hover:text-slate-50'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => navigateModule('english')}
+              className={`min-h-[40px] inline-flex items-center rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeModule === 'english'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+              }`}
+            >
+              English
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateModule('screenwriting')}
+              className={`min-h-[40px] inline-flex items-center rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeModule === 'screenwriting'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+              }`}
+            >
+              Сценаристика
+            </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Right: Нотатки (icon), Прогрес (icon), ⚙️ (gear icon ONLY, no label), '+' Quick Add */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <span
               title={
                 cloud === 'online'
-                  ? 'Дані синхронізуються з Firebase'
+                  ? 'Синхронізація з Firebase активна'
                   : cloud === 'connecting'
-                    ? 'Підключення до Firebase…'
-                    : 'Немає з’єднання з Firebase — дані зберігаються лише на цьому пристрої'
+                    ? 'Підключення…'
+                    : 'Автономний локальний режим'
               }
-              className={`hidden sm:inline text-xs ${
-                cloud === 'online' ? 'text-emerald-400' : cloud === 'connecting' ? 'text-slate-400' : 'text-amber-400'
+              className={`hidden md:inline-block h-2 w-2 rounded-full mr-1 ${
+                cloud === 'online'
+                  ? 'bg-emerald-400'
+                  : cloud === 'connecting'
+                    ? 'bg-slate-400'
+                    : 'bg-amber-400'
+              }`}
+            />
+
+            <button
+              type="button"
+              onClick={() => navigateModule('notes')}
+              aria-label="Нотатки"
+              title="Нотатки"
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
+                activeModule === 'notes'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              {cloud === 'online' ? '☁ синхронізовано' : cloud === 'connecting' ? '☁ …' : '☁ лише локально'}
-            </span>
+              <FileText className="h-4.5 w-4.5" />
+            </button>
+
             <button
-              onClick={() => openTrack(nextActionTrack())}
-              className="min-h-[40px] rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+              type="button"
+              onClick={() => navigateModule('progress')}
+              aria-label="Прогрес"
+              title="Прогрес"
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
+                activeModule === 'progress'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
             >
-              Продовжити
+              <TrendingUp className="h-4.5 w-4.5" />
+            </button>
+
+            {/* STRICTLY GEAR ICON ONLY, NO LABEL */}
+            <button
+              type="button"
+              onClick={() => navigateModule('settings')}
+              aria-label="Налаштування"
+              title="Налаштування"
+              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
+                activeModule === 'settings'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Settings className="h-4.5 w-4.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setQuickAddOpen(true)}
+              aria-label="Швидке додавання"
+              title="Додати слово / нотатку / посилання / завдання"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-emerald-700 text-white hover:bg-emerald-600 transition-colors shrink-0"
+            >
+              <Plus className="h-5 w-5" />
             </button>
           </div>
         </div>
       </header>
 
+      {/* Clickable In-App Word Reminder Banner */}
+      {inAppReminder && (
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-3">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-700/70 bg-emerald-950/60 px-4 py-3 shadow-lg">
+            <button
+              type="button"
+              onClick={() => openWordFromNotification(inAppReminder.word.id)}
+              className="min-w-0 flex-1 flex items-center gap-3 text-left"
+            >
+              <Bell className="h-5 w-5 text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">
+                  {inAppReminder.word.en}
+                  {inAppReminder.showTranslation ? ` — ${inAppReminder.word.uk}` : ''}
+                </p>
+                <p className="text-xs text-emerald-300">Натисніть, щоб повторити</p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInAppReminder(null)}
+              aria-label="Закрити нагадування"
+              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {allWordsDoneNotice && (
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-3">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs text-slate-200">
+            <span>На сьогодні все повторено — активних невивчених слів для нагадувань немає.</span>
+            <button
+              type="button"
+              onClick={() => setAllWordsDoneNotice(false)}
+              className="text-slate-400 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-7xl px-3 sm:px-6 py-4 sm:py-6">
         {dashError && (
-          <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
+          <div className="mb-5 rounded-xl border border-rose-900 bg-rose-950/60 px-4 py-3 text-sm text-rose-200">
             {dashError}
           </div>
         )}
 
         {loadingDash && !dashboard ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-sm text-slate-400">
             Завантаження щоденного плану...
           </div>
         ) : dashboard ? (
           <>
-            {activeTab === 'today' && !activeTrack && (
+            {activeModule === 'home' && !homeSubTrack && (
               <TodayView
                 dashboard={dashboard}
-                onOpenTrack={openTrack}
+                onOpenTrack={openTrackFromHome}
                 onRefresh={fetchDashboard}
                 onOpenDeveloperWindow={() => setDevWindowOpen(true)}
               />
             )}
 
-            {activeTab === 'today' && activeTrack === 'english' && (
-              <EnglishWorkspace
-                dashboard={dashboard}
-                initialLessonId={deepLinkLessonId}
-                initialTab={englishInitialTab}
-                onBack={() => setActiveTrack(null)}
-                onRefresh={fetchDashboard}
-                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
-              />
-            )}
-
-            {activeTab === 'today' && activeTrack === 'debates' && (
+            {activeModule === 'home' && homeSubTrack === 'debates' && (
               <DebatesWorkspace
                 dashboard={dashboard}
-                onBack={() => setActiveTrack(null)}
+                onBack={() => setHomeSubTrack(null)}
                 onRefresh={fetchDashboard}
               />
             )}
 
-            {activeTab === 'today' && activeTrack === 'self_dev' && (
+            {activeModule === 'home' && homeSubTrack === 'self_dev' && (
               <SelfDevWorkspace
                 dashboard={dashboard}
-                onBack={() => setActiveTrack(null)}
+                onBack={() => setHomeSubTrack(null)}
                 onRefresh={fetchDashboard}
               />
             )}
 
-            {activeTab === 'today' && activeTrack === 'screenwriting' && (
+            {activeModule === 'english' && (
+              <EnglishWorkspace
+                dashboard={dashboard}
+                initialOuterTab={englishOuterTab}
+                initialTaskMode={englishTaskMode}
+                focusedWordId={focusedWordId}
+                onClearFocusedWord={() => setFocusedWordId(null)}
+                initialLessonId={deepLinkLessonId}
+                initialTab={englishInnerTab}
+                refreshSignal={refreshSignal}
+                onRefresh={fetchDashboard}
+                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
+              />
+            )}
+
+            {activeModule === 'screenwriting' && (
               <ScreenwritingWorkspace
                 dashboard={dashboard}
-                onBack={() => setActiveTrack(null)}
                 onRefresh={fetchDashboard}
               />
             )}
 
-            {activeTab === 'dictionary' && (
-              <DictionaryView
-                accent={dashboard.user.accent}
-                onWordsChanged={fetchDashboard}
-              />
-            )}
+            {activeModule === 'notes' && <NotesView refreshSignal={refreshSignal} />}
 
-            {activeTab === 'progress' && (
+            {activeModule === 'progress' && (
               <ProgressView dashboard={dashboard} onRefresh={fetchDashboard} />
             )}
 
-            {activeTab === 'notes' && <NotesView />}
-
-            {activeTab === 'settings' && (
+            {activeModule === 'settings' && (
               <SettingsView
                 dashboard={dashboard}
                 onRefresh={fetchDashboard}
                 onOpenDeveloperWindow={() => setDevWindowOpen(true)}
+                onTestNotification={(settings) => runReminderCheck(true, settings)}
                 onSignOut={() => {
                   setUnlocked(false);
                   setDashboard(null);
@@ -291,32 +566,18 @@ export default function App() {
         ) : null}
       </main>
 
-      {/* Mobile Bottom 5-Tab Navigation Bar */}
-      <nav
-        aria-label="Головне меню"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 md:hidden pb-safe"
-      >
-        <div className="grid grid-cols-5 h-16 items-center">
-          {navItems.map((item) => {
-            const Icon = item.Icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => navigateTab(item.id)}
-                className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-medium tracking-tight transition-colors ${
-                  isActive
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="h-5 w-5" />
-                <span className="truncate max-w-full px-1">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {quickAddOpen && dashboard && (
+        <QuickAddContextModal
+          defaultKind={contextQuickAddKind()}
+          defaultDate={dashboard.today}
+          defaultNoteCategory={activeModule === 'screenwriting' ? 'screenwriting' : 'english'}
+          onClose={() => setQuickAddOpen(false)}
+          onSaved={() => {
+            setRefreshSignal((s) => s + 1);
+            void fetchDashboard();
+          }}
+        />
+      )}
 
       <DeveloperWindowModal
         isOpen={devWindowOpen}

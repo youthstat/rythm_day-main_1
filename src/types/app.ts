@@ -23,6 +23,16 @@ export interface CustomSectionConfig {
   isCustom?: boolean;
 }
 
+export interface NotificationSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  activeStartTime: string;
+  activeEndTime: string;
+  showTranslationInNotification: boolean;
+  lastNotificationAt: string | null;
+  shownWordIds: number[];
+}
+
 export interface UserProfile {
   id: number;
   uid: string;
@@ -39,6 +49,7 @@ export interface UserProfile {
   customSectionsJson?: CustomSectionConfig[] | null;
   watchedFilmsJson?: string[] | null;
   grammarCompletedIdsJson?: string[] | null;
+  notificationSettingsJson?: NotificationSettings | null;
 }
 
 export interface DailyPlan {
@@ -152,6 +163,9 @@ export interface WordItem {
   repetitionCount?: number;
   priority?: 'high' | 'medium' | 'normal';
   lastReviewedAt?: string | null;
+  nextReviewAt?: string | null;
+  isInTodayRepeat?: boolean;
+  notificationEnabled?: boolean;
   aiVerified?: boolean;
   aiCorrectedIpa?: boolean;
   aiCheckedAt?: string | null;
@@ -380,4 +394,21 @@ export interface DeveloperProposalItem {
   source: string;
   status: 'pending' | 'done';
   createdAt?: string;
+}
+
+export interface ScreenwritingDayRecord {
+  date: string;
+  analysis: string;
+  result: string;
+  nextDayPlan: string;
+  updatedAt: string;
+}
+
+export interface DailyProgressDay {
+  date: string;
+  wordsReviewed: number;
+  wordsKnown: number;
+  tasksCompleted: number;
+  reviewedWordTerms?: string[];
+  completedTitles?: string[];
 }

@@ -1,6 +1,7 @@
 import type { TutorFeedbackItem, WordItem } from '../types/app.ts';
 
 export type PracticePoolFilter =
+  | 'today_repeat'
   | 'all'
   | 'errors_priority'
   | 'recently_added'
@@ -381,6 +382,7 @@ export function getWordPracticeCategories(w: WordItem): PracticeCategoryFilter[]
 export function getWordErrorPriorityScore(w: WordItem): number {
   const reps = w.repetitionCount ?? w.card?.reps ?? 0;
   let score = 0;
+  if (w.isInTodayRepeat) score += 260;
   if (reps === 0) score += 200;
   else score += Math.max(0, 40 - reps * 10);
   if (w.status === 'не знаю') score += 100;

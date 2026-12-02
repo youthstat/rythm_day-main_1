@@ -40,17 +40,25 @@ import {
   recordExerciseCompletion,
   type GamificationStoreState,
 } from './gamification.ts';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  normalizeNotificationSettings,
+  sanitizeExternalUrl,
+} from './notifications.ts';
 import type {
   DailyEnglishPack,
   DailyPlan,
+  DailyProgressDay,
   DashboardResponse,
   DebateItem,
   DeveloperProposalItem,
   LessonItem,
+  NotificationSettings,
   PersonalTaskItem,
   PhraseDrillItem,
   QuestionDrillItem,
   ScreenplayAnalysisNoteItem,
+  ScreenwritingDayRecord,
   SelfDevEntryItem,
   StoryIdeaItem,
   TutorFeedbackItem,
@@ -65,8 +73,12 @@ export interface LocalNoteItem {
   id: number;
   date: string;
   track: string;
+  category?: string;
+  type?: 'text' | 'link';
+  url?: string | null;
   title: string | null;
   content: string;
+  createdAt?: string;
 }
 
 export interface LocalMistakeItem {
@@ -91,6 +103,8 @@ export interface LocalStoreState {
   screenplayNotes: ScreenplayAnalysisNoteItem[];
   storyIdeas?: StoryIdeaItem[];
   screenwritingDaily?: Record<string, { didWriteToday: boolean; analyzedAndRead: boolean; pagesWritten: number }>;
+  screenwritingDayRecords?: Record<string, ScreenwritingDayRecord>;
+  dailyProgressByDate?: Record<string, DailyProgressDay>;
   notes: LocalNoteItem[];
   mistakes: LocalMistakeItem[];
   tutorFeedbacks: TutorFeedbackItem[];
@@ -143,6 +157,7 @@ function createInitialState(): LocalStoreState {
       customSectionsJson: DEFAULT_CUSTOM_SECTIONS,
       watchedFilmsJson: [],
       grammarCompletedIdsJson: [],
+      notificationSettingsJson: { ...DEFAULT_NOTIFICATION_SETTINGS },
       adaptiveSettingsJson: {
         requestRetention: 0.9,
         highAccuracyNewLimit: 9,
@@ -170,6 +185,8 @@ function createInitialState(): LocalStoreState {
     screenplayNotes: [],
     storyIdeas: [],
     screenwritingDaily: {},
+    screenwritingDayRecords: {},
+    dailyProgressByDate: {},
     notes: [],
     mistakes: [],
     tutorFeedbacks: [],
@@ -202,6 +219,10 @@ function normalizeWordMetadata(w: WordItem): WordItem {
     repetitionCount: reps,
     priority: reps === 0 ? 'high' : reps <= 2 ? 'medium' : 'normal',
     lastReviewedAt: w.lastReviewedAt ?? null,
+    nextReviewAt: w.nextReviewAt ?? w.card?.due ?? null,
+    isInTodayRepeat:
+      typeof w.isInTodayRepeat === 'boolean' ? w.isInTodayRepeat : w.status === 'не знаю',
+    notificationEnabled: w.notificationEnabled !== false,
     aiVerified: Boolean(w.aiVerified),
     aiCorrectedIpa: Boolean(w.aiCorrectedIpa),
     aiCheckedAt: w.aiCheckedAt ?? null,
@@ -314,6 +335,42 @@ function seedCuratedVocabularyIfNeeded(state: LocalStoreState): boolean {
   return changed;
 }
 
+function recordDailyProgressMetric(
+  state: LocalStoreState,
+  today: string,
+  opts: { wordReviewed?: boolean; wordKnown?: boolean; term?: string; taskTitle?: string; taskDelta?: number }
+) {
+  if (!state.dailyProgressByDate) state.dailyProgressByDate = {};
+  const existing = state.dailyProgressByDate[today] || {
+    date: today,
+    wordsReviewed: 0,
+    wordsKnown: 0,
+    tasksCompleted: 0,
+    reviewedWordTerms: [],
+    completedTitles: [],
+  };
+  if (opts.wordReviewed) existing.wordsReviewed += 1;
+  if (opts.wordKnown) existing.wordsKnown += 1;
+  if (opts.taskDelta) existing.tasksCompleted = Math.max(0, existing.tasksCompleted + opts.taskDelta);
+  if (opts.term) {
+    const terms = new Set(existing.reviewedWordTerms || []);
+    terms.add(opts.term);
+    existing.reviewedWordTerms = Array.from(terms).slice(-40);
+  }
+  if (opts.taskTitle) {
+    const titles = new Set(existing.completedTitles || []);
+    titles.add(opts.taskTitle);
+    existing.completedTitles = Array.from(titles).slice(-25);
+  }
+  state.dailyProgressByDate[today] = existing;
+}
+
+function removeIdsFromNotificationQueue(state: LocalStoreState, idsSet: Set<number>) {
+  const ns = normalizeNotificationSettings(state.user.notificationSettingsJson);
+  ns.shownWordIds = ns.shownWordIds.filter((id) => !idsSet.has(id));
+  state.user.notificationSettingsJson = ns;
+}
+
 function incrementWordRepetition(
   state: LocalStoreState,
   wordId: number | null | undefined,
@@ -354,6 +411,9 @@ function loadState(): LocalStoreState {
     if (!parsed.user.customSectionsJson || parsed.user.customSectionsJson.length === 0) {
       parsed.user.customSectionsJson = DEFAULT_CUSTOM_SECTIONS;
     }
+    parsed.user.notificationSettingsJson = normalizeNotificationSettings(
+      parsed.user.notificationSettingsJson
+    );
     if (!Array.isArray(parsed.user.watchedFilmsJson)) {
       parsed.user.watchedFilmsJson = [];
     }
@@ -362,6 +422,12 @@ function loadState(): LocalStoreState {
     }
     if (!parsed.screenwritingDaily) {
       parsed.screenwritingDaily = {};
+    }
+    if (!parsed.screenwritingDayRecords) {
+      parsed.screenwritingDayRecords = {};
+    }
+    if (!parsed.dailyProgressByDate) {
+      parsed.dailyProgressByDate = {};
     }
     if (!Array.isArray(parsed.user.grammarCompletedIdsJson)) {
       parsed.user.grammarCompletedIdsJson = [];
@@ -573,6 +639,12 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     if (Array.isArray(body.customSectionsJson)) state.user.customSectionsJson = body.customSectionsJson;
     if (Array.isArray(body.watchedFilmsJson)) state.user.watchedFilmsJson = body.watchedFilmsJson;
     if (body.adaptiveSettingsJson) state.user.adaptiveSettingsJson = body.adaptiveSettingsJson;
+    if (body.notificationSettingsJson && typeof body.notificationSettingsJson === 'object') {
+      state.user.notificationSettingsJson = normalizeNotificationSettings({
+        ...(state.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS),
+        ...(body.notificationSettingsJson as Partial<NotificationSettings>),
+      });
+    }
     saveState(state);
     return state.user as T;
   }
@@ -629,7 +701,21 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const id = Number(path.split('/').pop());
     const idx = state.tasks.findIndex((t) => t.id === id);
     if (idx !== -1) {
+      const prevCompleted = Boolean(state.tasks[idx].completed);
       state.tasks[idx] = { ...state.tasks[idx], ...body };
+      const nextCompleted = Boolean(state.tasks[idx].completed);
+      if (!prevCompleted && nextCompleted) {
+        recordDailyProgressMetric(state, today, {
+          taskDelta: 1,
+          taskTitle: state.tasks[idx].title,
+        });
+        if (state.tasks[idx].track === 'english') {
+          const plan = ensureTodayPlan(state);
+          plan.englishDone = true;
+        }
+      } else if (prevCompleted && !nextCompleted) {
+        recordDailyProgressMetric(state, today, { taskDelta: -1 });
+      }
       saveState(state);
       return state.tasks[idx] as T;
     }
@@ -1020,17 +1106,91 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { importedCount } as T;
   }
   if (path === '/api/words/clear' && method === 'DELETE') {
+    const deletedIds = new Set(state.words.map((w) => w.id));
     state.words = [];
     state.curatedSeeded = true;
     state.curatedSeedVersion = CURRENT_CURATED_SEED_VERSION;
+    removeIdsFromNotificationQueue(state, deletedIds);
     saveState(state);
     return { ok: true } as T;
   }
   if (path === '/api/words/bulk-delete' && method === 'POST') {
     const idSet = new Set<number>(Array.isArray(body.ids) ? body.ids.map(Number) : []);
     state.words = state.words.filter((w) => !idSet.has(w.id));
+    removeIdsFromNotificationQueue(state, idSet);
     saveState(state);
     return { ok: true } as T;
+  }
+  if (path === '/api/words/restore' && method === 'POST') {
+    const incoming = Array.isArray(body.words) ? (body.words as WordItem[]) : [];
+    const existingIds = new Set(state.words.map((w) => w.id));
+    let restoredCount = 0;
+    for (const w of incoming) {
+      if (!w || !w.id || existingIds.has(w.id)) continue;
+      state.words.unshift(normalizeWordMetadata(w));
+      existingIds.add(w.id);
+      restoredCount += 1;
+    }
+    saveState(state);
+    return { ok: true, restoredCount } as T;
+  }
+  if (path.startsWith('/api/words/') && path.endsWith('/swipe') && method === 'POST') {
+    const wordId = Number(path.split('/')[3]);
+    const w = state.words.find((x) => x.id === wordId);
+    if (!w) throw new Error('Слово не знайдено');
+    const known = Boolean(body.known);
+    const nowIso = new Date().toISOString();
+    const prevReps = w.repetitionCount ?? w.card?.reps ?? 0;
+
+    if (known) {
+      const days = prevReps >= 3 ? 7 : prevReps >= 1 ? 3 : 1;
+      const nextDue = new Date(Date.now() + days * 86400000).toISOString();
+      w.status = 'вивчила';
+      w.needsReview = false;
+      w.isInTodayRepeat = false;
+      w.lastReviewedAt = nowIso;
+      w.nextReviewAt = nextDue;
+      w.card = {
+        due: nextDue,
+        scheduledDays: days,
+        reps: prevReps + 1,
+        lapses: w.card?.lapses || 0,
+        state: 2,
+      };
+      const daysSet = new Set(w.correctDaysJson || []);
+      daysSet.add(today);
+      w.correctDaysJson = Array.from(daysSet);
+      incrementWordRepetition(state, wordId, today, 5, true);
+      recordDailyProgressMetric(state, today, {
+        wordReviewed: true,
+        wordKnown: true,
+        term: w.en,
+      });
+    } else {
+      w.status = 'не знаю';
+      w.needsReview = true;
+      w.isInTodayRepeat = true;
+      w.lastReviewedAt = nowIso;
+      w.nextReviewAt = nowIso;
+      w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
+      w.card = {
+        due: nowIso,
+        scheduledDays: 0,
+        reps: prevReps + 1,
+        lapses: (w.card?.lapses || 0) + 1,
+        state: 3,
+      };
+      incrementWordRepetition(state, wordId, today, 2, true);
+      recordDailyProgressMetric(state, today, {
+        wordReviewed: true,
+        wordKnown: false,
+        term: w.en,
+      });
+    }
+    const plan = ensureTodayPlan(state);
+    plan.englishDone = true;
+    saveState(state);
+    return { word: w } as T;
   }
   if (path.startsWith('/api/words/') && method === 'PATCH') {
     const id = Number(path.split('/').pop());
@@ -1045,6 +1205,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path.startsWith('/api/words/') && method === 'DELETE') {
     const id = Number(path.split('/').pop());
     state.words = state.words.filter((w) => w.id !== id);
+    removeIdsFromNotificationQueue(state, new Set([id]));
     saveState(state);
     return { ok: true } as T;
   }
@@ -1067,6 +1228,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const rating = Number(body.rating || 3);
     const days = rating === 1 ? 0 : rating === 2 ? 1 : rating === 3 ? 3 : 7;
     const nextDue = new Date(Date.now() + days * 86400000).toISOString();
+    const nowIso = new Date().toISOString();
     w.card = {
       due: nextDue,
       scheduledDays: days,
@@ -1074,11 +1236,21 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       lapses: rating === 1 ? (w.card?.lapses || 0) + 1 : w.card?.lapses || 0,
       state: rating === 1 ? 3 : 2,
     };
+    w.lastReviewedAt = nowIso;
+    w.nextReviewAt = nextDue;
+    w.isInTodayRepeat = rating === 1;
     if (rating === 1) {
       w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
     }
     w.status = rating === 1 ? 'не знаю' : rating >= 3 ? 'вивчила' : 'вчу';
     incrementWordRepetition(state, wordId, today, rating === 1 ? 2 : 5, true);
+    recordDailyProgressMetric(state, today, {
+      wordReviewed: true,
+      wordKnown: rating >= 3,
+      term: w.en,
+    });
+    const plan = ensureTodayPlan(state);
+    plan.englishDone = true;
     saveState(state);
     return { card: w.card, word: w } as T;
   }
@@ -1105,9 +1277,12 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     if (wordId) {
       const w = state.words.find((x) => x.id === wordId);
       if (w) {
+        w.lastReviewedAt = new Date().toISOString();
         if (!isCorrect) {
           w.status = 'не знаю';
           w.needsReview = true;
+          w.isInTodayRepeat = true;
+          w.nextReviewAt = new Date().toISOString();
           w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
           if (w.card) {
             w.card.lapses = (w.card.lapses || 0) + 1;
@@ -1119,10 +1294,18 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
           if (w.status === 'нове' || w.status === 'не знаю') {
             w.status = 'вчу';
             w.needsReview = false;
+            w.isInTodayRepeat = false;
           }
         }
+        recordDailyProgressMetric(state, today, {
+          wordReviewed: true,
+          wordKnown: isCorrect,
+          term: w.en,
+        });
       }
       incrementWordRepetition(state, wordId, today, isCorrect ? 5 : 2, true);
+      const plan = ensureTodayPlan(state);
+      plan.englishDone = true;
       saveState(state);
     }
     return { ok: true } as T;
@@ -1383,6 +1566,59 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { ok: true } as T;
   }
 
+  // Screenwriting 3-window daily blocks (with automatic previous-day plan carryover)
+  if (path === '/api/screenwriting/daily-blocks' && method === 'GET') {
+    const records = state.screenwritingDayRecords || {};
+    const current: ScreenwritingDayRecord = records[today] || {
+      date: today,
+      analysis: '',
+      result: '',
+      nextDayPlan: '',
+      updatedAt: '',
+    };
+    const priorDatesWithPlan = Object.keys(records)
+      .filter((d) => d < today && Boolean(records[d]?.nextDayPlan?.trim()))
+      .sort((a, b) => b.localeCompare(a));
+    const prevDate = priorDatesWithPlan[0] || null;
+    const previousDayPlan = prevDate
+      ? { date: prevDate, text: records[prevDate].nextDayPlan }
+      : null;
+    const history = Object.values(records).sort((a, b) => b.date.localeCompare(a.date));
+    return { today, current, previousDayPlan, history } as T;
+  }
+  if (path === '/api/screenwriting/daily-blocks' && method === 'POST') {
+    const targetDate = String(body.date || today);
+    if (!state.screenwritingDayRecords) state.screenwritingDayRecords = {};
+    const prev = state.screenwritingDayRecords[targetDate] || {
+      date: targetDate,
+      analysis: '',
+      result: '',
+      nextDayPlan: '',
+      updatedAt: '',
+    };
+    const nextRecord: ScreenwritingDayRecord = {
+      date: targetDate,
+      analysis: typeof body.analysis === 'string' ? body.analysis : prev.analysis,
+      result: typeof body.result === 'string' ? body.result : prev.result,
+      nextDayPlan: typeof body.nextDayPlan === 'string' ? body.nextDayPlan : prev.nextDayPlan,
+      updatedAt: new Date().toISOString(),
+    };
+    state.screenwritingDayRecords[targetDate] = nextRecord;
+    const hasContent = Boolean(
+      nextRecord.analysis.trim() || nextRecord.result.trim() || nextRecord.nextDayPlan.trim()
+    );
+    if (hasContent) {
+      const plan = ensureTodayPlan(state);
+      plan.scriptDone = true;
+      recordDailyProgressMetric(state, targetDate, {
+        taskDelta: 1,
+        taskTitle: 'Сценаристика: запис дня',
+      });
+    }
+    saveState(state);
+    return nextRecord as T;
+  }
+
   // Story Ideas ("Мої ідеї")
   if (path === '/api/story-ideas' && method === 'GET') {
     return (state.storyIdeas || []) as T;
@@ -1423,15 +1659,30 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { ok: true } as T;
   }
 
-  // Notes
+  // Notes & Links
   if (path === '/api/notes' && method === 'GET') return state.notes as T;
   if (path === '/api/notes' && method === 'POST') {
+    const type: 'text' | 'link' = body.type === 'link' ? 'link' : 'text';
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const safeUrl = rawUrl ? sanitizeExternalUrl(rawUrl) : null;
+    if (type === 'link' && !safeUrl) {
+      throw new Error('Вкажіть коректне посилання (наприклад, https://...)');
+    }
+    const content = String(body.content || '').trim();
+    if (type === 'text' && !content) {
+      throw new Error('Введіть текст нотатки');
+    }
+    const category = String(body.category || body.track || 'general');
     const created: LocalNoteItem = {
       id: ++state.nextId,
       date: body.date || today,
-      track: body.track || 'general',
-      title: body.title || null,
-      content: String(body.content || '').trim(),
+      track: category,
+      category,
+      type,
+      url: safeUrl,
+      title: body.title ? String(body.title).trim() : null,
+      content,
+      createdAt: new Date().toISOString(),
     };
     state.notes.unshift(created);
     saveState(state);
@@ -1468,6 +1719,8 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return {
       today,
       plans: state.plans,
+      dailyProgressByDate: state.dailyProgressByDate || {},
+      screenwritingDayRecords: state.screenwritingDayRecords || {},
       gamification,
       repetitionBreakdown: {
         zero: zeroReps,

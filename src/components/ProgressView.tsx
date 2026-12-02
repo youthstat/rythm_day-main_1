@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Award, Flame, Sparkles, Trophy } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Award, Calendar, ChevronLeft, ChevronRight, Flame, Sparkles, Trophy } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import type {
+  DailyProgressDay,
   DashboardResponse,
   DebateItem,
   GamificationSummary,
+  ScreenwritingDayRecord,
   SelfDevEntryItem,
   WordItem,
 } from '../types/app.ts';
@@ -25,6 +27,8 @@ interface ProgressResponse {
     scriptDone: boolean;
     isMinimalDay: boolean;
   }>;
+  dailyProgressByDate?: Record<string, DailyProgressDay>;
+  screenwritingDayRecords?: Record<string, ScreenwritingDayRecord>;
   statusCounts: Record<string, number>;
   newWordsWeek: number;
   lessonsCompleted: number;
@@ -53,8 +57,33 @@ interface ProgressResponse {
   };
 }
 
+const MONTH_NAMES_UK = [
+  'Січень',
+  'Лютий',
+  'Березень',
+  'Квітень',
+  'Травень',
+  'Червень',
+  'Липень',
+  'Серпень',
+  'Вересень',
+  'Жовтень',
+  'Листопад',
+  'Грудень',
+];
+
+const WEEKDAYS_UK = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Нд'];
+
 export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
   const [data, setData] = useState<ProgressResponse | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string>(dashboard.today);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const [y, m] = dashboard.today.split('-').map(Number);
+    return {
+      year: Number.isFinite(y) ? y : new Date().getFullYear(),
+      month: Number.isFinite(m) ? m - 1 : new Date().getMonth(),
+    };
+  });
   const [sundayWentWell, setSundayWentWell] = useState('');
   const [sundayHard, setSundayHard] = useState('');
   const [sundayGoal, setSundayGoal] = useState('');
@@ -80,6 +109,23 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
     setSundayGoal('');
   };
 
+  const calendarCells = useMemo(() => {
+    const firstOfMonth = new Date(calendarMonth.year, calendarMonth.month, 1);
+    const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+    // Convert JS getDay (0=Sun..6=Sat) to Mon=0..Sun=6
+    const startOffset = (firstOfMonth.getDay() + 6) % 7;
+    const cells: Array<{ dateIso: string | null; dayNum: number | null }> = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push({ dateIso: null, dayNum: null });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const mm = String(calendarMonth.month + 1).padStart(2, '0');
+      const dd = String(d).padStart(2, '0');
+      cells.push({ dateIso: `${calendarMonth.year}-${mm}-${dd}`, dayNum: d });
+    }
+    return cells;
+  }, [calendarMonth]);
+
   if (!data) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
@@ -87,6 +133,12 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
       </div>
     );
   }
+
+  const dailyMap = data.dailyProgressByDate || {};
+  const plansByDate = new Map(data.plans.map((p) => [p.date, p]));
+  const selectedDayMetrics = dailyMap[selectedDate];
+  const selectedDayPlan = plansByDate.get(selectedDate);
+  const selectedScriptDay = data.screenwritingDayRecords?.[selectedDate];
 
   const g = data.gamification || dashboard.gamification;
   const todayPct = g
@@ -97,15 +149,223 @@ export const ProgressView: React.FC<ProgressViewProps> = ({ dashboard }) => {
     ...(g?.recentActivity.map((a) => a.completions) ?? [1])
   );
 
+  const shiftMonth = (delta: number) => {
+    setCalendarMonth((prev) => {
+      const dt = new Date(prev.year, prev.month + delta, 1);
+      return { year: dt.getFullYear(), month: dt.getMonth() };
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-          Прогрес і навички
+          Прогрес і календар
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Серії входів, бали активності, повторення слів, календар виконання (5 напрямів) та ваші нагороди.
+          Інтерактивний календар активності по днях, повторення слів, виконані завдання та серії.
         </p>
+      </div>
+
+      {/* Interactive Monthly Progress Calendar */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Calendar className="h-5 w-5 text-emerald-500" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">
+                {MONTH_NAMES_UK[calendarMonth.month]} {calendarMonth.year}
+              </h2>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => shiftMonth(-1)}
+                aria-label="Попередній місяць"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const [y, m] = dashboard.today.split('-').map(Number);
+                  setCalendarMonth({ year: y, month: m - 1 });
+                  setSelectedDate(dashboard.today);
+                }}
+                className="min-h-[36px] rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Сьогодні
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftMonth(1)}
+                aria-label="Наступний місяць"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold text-slate-400">
+            {WEEKDAYS_UK.map((wd) => (
+              <div key={wd} className="py-1">
+                {wd}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1.5 tabular-nums">
+            {calendarCells.map((cell, idx) => {
+              if (!cell.dateIso || cell.dayNum === null) {
+                return <div key={`empty-${idx}`} className="h-11 sm:h-12" />;
+              }
+              const dm = dailyMap[cell.dateIso];
+              const pl = plansByDate.get(cell.dateIso);
+              const score =
+                (dm?.wordsReviewed ?? 0) +
+                (dm?.tasksCompleted ?? 0) * 2 +
+                (pl
+                  ? [pl.englishDone, pl.yogaDone, pl.debatesDone, pl.selfDevDone, pl.scriptDone].filter(
+                      Boolean
+                    ).length
+                  : 0);
+              const isSelected = selectedDate === cell.dateIso;
+              const isToday = dashboard.today === cell.dateIso;
+
+              const colorCls =
+                score >= 8
+                  ? 'bg-emerald-600 text-white'
+                  : score >= 3
+                    ? 'bg-emerald-900/75 text-emerald-100 border border-emerald-700/60'
+                    : score >= 1
+                      ? 'bg-slate-800 text-slate-100 border border-slate-700'
+                      : 'bg-slate-950/70 text-slate-400 border border-slate-800/80';
+
+              return (
+                <button
+                  key={cell.dateIso}
+                  type="button"
+                  onClick={() => setSelectedDate(cell.dateIso!)}
+                  className={`h-11 sm:h-12 rounded-xl flex flex-col items-center justify-center text-xs font-semibold transition-all ${colorCls} ${
+                    isSelected ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-900' : ''
+                  } ${isToday && !isSelected ? 'border-amber-400/80' : ''}`}
+                >
+                  <span>{cell.dayNum}</span>
+                  {score > 0 && (
+                    <span className="text-[9px] opacity-85 leading-none mt-0.5">
+                      {(dm?.wordsReviewed ?? 0) > 0 ? `${dm.wordsReviewed} сл.` : '✓'}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-slate-400">
+            <span>Натисни на будь-який день, щоб переглянути деталі</span>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded bg-slate-950 border border-slate-700" /> 0
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded bg-slate-800" /> 1–2
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded bg-emerald-900" /> 3–7
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded bg-emerald-600" /> 8+
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Day Detail Inspector */}
+        <section className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <p className="text-xs text-slate-400">Деталі за день</p>
+              <h3 className="text-lg font-bold text-slate-50 tabular-nums">{selectedDate}</h3>
+            </div>
+            {selectedDate === dashboard.today && (
+              <span className="rounded-lg bg-emerald-950/60 border border-emerald-700/60 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                Сьогодні
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 tabular-nums text-center">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <p className="text-[11px] text-slate-400">Повторено слів</p>
+              <p className="mt-1 text-xl font-bold text-slate-50">
+                {selectedDayMetrics?.wordsReviewed ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <p className="text-[11px] text-slate-400">Зі статусом «Знаю»</p>
+              <p className="mt-1 text-xl font-bold text-emerald-400">
+                {selectedDayMetrics?.wordsKnown ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <p className="text-[11px] text-slate-400">Виконано задач</p>
+              <p className="mt-1 text-xl font-bold text-sky-400">
+                {selectedDayMetrics?.tasksCompleted ?? 0}
+              </p>
+            </div>
+          </div>
+
+          {selectedDayMetrics?.reviewedWordTerms && selectedDayMetrics.reviewedWordTerms.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-300">Повторені слова:</p>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                {selectedDayMetrics.reviewedWordTerms.join(' · ')}
+              </p>
+            </div>
+          )}
+
+          {selectedDayMetrics?.completedTitles &&
+            selectedDayMetrics.completedTitles.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-300">Виконані завдання:</p>
+                <ul className="space-y-1 text-xs text-slate-400">
+                  {selectedDayMetrics.completedTitles.map((title, idx) => (
+                    <li key={idx}>✓ {title}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+          {selectedScriptDay && (selectedScriptDay.result || selectedScriptDay.analysis) && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs space-y-1">
+              <p className="font-semibold text-emerald-400">Сценаристика цього дня:</p>
+              {selectedScriptDay.result && (
+                <p className="text-slate-300">{selectedScriptDay.result}</p>
+              )}
+            </div>
+          )}
+
+          {selectedDayPlan && (
+            <div className="text-xs text-slate-400 pt-1 border-t border-slate-800">
+              Напрями дня:{' '}
+              {[
+                selectedDayPlan.englishDone && 'English',
+                selectedDayPlan.scriptDone && 'Сценаристика',
+                selectedDayPlan.yogaDone && 'Йога',
+                selectedDayPlan.debatesDone && 'Дебати',
+                selectedDayPlan.selfDevDone && 'Щось нове',
+              ]
+                .filter(Boolean)
+                .join(' · ') || 'Не відмічено'}
+            </div>
+          )}
+
+          {!selectedDayMetrics && !selectedDayPlan && !selectedScriptDay && (
+            <p className="text-xs text-slate-500">За цей день ще немає зафіксованої активності.</p>
+          )}
+        </section>
       </div>
 
       {/* Gamification & Daily Activity Overview */}

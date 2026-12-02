@@ -1,21 +1,31 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import {
   getWordPracticeCategories,
   type PracticeCategoryFilter,
 } from '../lib/wordPracticeHelpers.ts';
+import { isWordInTodayRepeat } from '../lib/notifications.ts';
 import { CURATED_VOCABULARY } from '../data/curatedVocabulary.ts';
 import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   FilePlus2,
+  Info,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Volume2,
@@ -24,6 +34,8 @@ import {
 
 interface DictionaryViewProps {
   accent: 'US' | 'UK';
+  todayIso?: string;
+  refreshSignal?: number;
   onWordsChanged?: () => void;
 }
 
@@ -74,11 +86,18 @@ const PRACTICE_CATEGORY_CHIPS: Array<{ id: PracticeCategoryFilter; label: string
   { id: 'frequent', label: 'Часто вживані' },
 ];
 
-export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsChanged }) => {
+export const DictionaryView: React.FC<DictionaryViewProps> = ({
+  accent,
+  todayIso,
+  refreshSignal = 0,
+  onWordsChanged,
+}) => {
+  const effectiveToday = todayIso || new Date().toISOString().slice(0, 10);
   const [wordsList, setWordsList] = useState<WordItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('усі');
+  const [todayRepeatOnly, setTodayRepeatOnly] = useState(false);
   const [topicFilter, setTopicFilter] = useState<string>('усі');
   const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
   const [repetitionFilter, setRepetitionFilter] = useState<'all' | 'zero' | 'low' | 'mastered'>('all');
@@ -88,6 +107,22 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [verifyingQueue, setVerifyingQueue] = useState(false);
   const [syncingCurated, setSyncingCurated] = useState(false);
+
+  // Accordion Translation ("Гармошка" для перекладу) & Inline Recall Input
+  const [expandedWordIds, setExpandedWordIds] = useState<Record<number, boolean>>({});
+  const [typingAnswers, setTypingAnswers] = useState<Record<number, string>>({});
+  const [checkedAnswers, setCheckedAnswers] = useState<Record<number, { ok: boolean; text: string }>>({});
+
+  // Multi-select + Long-press + Undo Snackbar
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [undoSnackbar, setUndoSnackbar] = useState<{ words: WordItem[]; label: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextRowClickRef = useRef(false);
 
   // Clear All & Inline Delete Confirmations (no window.confirm)
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -140,9 +175,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     try {
       const data = await apiFetch<WordItem[]>('/api/words');
       setWordsList(data);
-      setSelectedWord((prev) =>
-        prev ? data.find((w) => w.id === prev.id) || null : data[0] || null
-      );
+      setSelectedWord((prev) => (prev ? data.find((w) => w.id === prev.id) || null : null));
     } catch (err) {
       console.error(err);
     } finally {
@@ -152,6 +185,13 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
 
   useEffect(() => {
     void loadWords();
+  }, [refreshSignal]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    };
   }, []);
 
   const openEditModal = (word: WordItem) => {
@@ -317,20 +357,148 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     }
   };
 
+  const showUndoToast = (deletedWords: WordItem[], label: string) => {
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoSnackbar({ words: deletedWords, label });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoSnackbar(null);
+      undoTimerRef.current = null;
+    }, 6500);
+  };
+
+  const handleUndoDelete = async () => {
+    if (!undoSnackbar) return;
+    const toRestore = undoSnackbar.words;
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoSnackbar(null);
+    await apiFetch('/api/words/restore', {
+      method: 'POST',
+      body: JSON.stringify({ words: toRestore }),
+    });
+    await loadWords();
+    onWordsChanged?.();
+  };
+
   const handleDeleteWord = async (id: number) => {
+    const snapshot = wordsList.find((w) => w.id === id);
     await apiFetch(`/api/words/${id}`, { method: 'DELETE' });
     setConfirmDeleteId(null);
     if (selectedWord?.id === id) setSelectedWord(null);
+    if (snapshot) showUndoToast([snapshot], `Видалено слово «${snapshot.en}»`);
     await loadWords();
     onWordsChanged?.();
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedIds.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      const idSet = new Set(selectedIds);
+      const snapshot = wordsList.filter((w) => idSet.has(w.id));
+      await apiFetch('/api/words/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedIds }),
+      });
+      if (selectedWord && idSet.has(selectedWord.id)) setSelectedWord(null);
+      setSelectedIds([]);
+      setSelectionMode(false);
+      setConfirmBulkDelete(false);
+      if (snapshot.length > 0) {
+        showUndoToast(snapshot, `Видалено слів: ${snapshot.length}`);
+      }
+      await loadWords();
+      onWordsChanged?.();
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const toggleSelectWordId = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleAccordionWord = (id: number) => {
+    setExpandedWordIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleRecallTypingChange = (id: number, value: string) => {
+    setTypingAnswers((prev) => ({ ...prev, [id]: value }));
+    // As soon as user begins typing, automatically hide the translation
+    if (value.length > 0) {
+      setExpandedWordIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+    }
+    setCheckedAnswers((prev) => {
+      if (!prev[id]) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  };
+
+  const handleCheckRecallAnswer = (word: WordItem) => {
+    const raw = (typingAnswers[word.id] || '').trim().toLowerCase();
+    if (!raw) return;
+    const expectedVariants = word.uk
+      .split(/[,;/()]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length >= 2);
+    const ok =
+      word.uk.trim().toLowerCase() === raw ||
+      expectedVariants.some((v) => v === raw || (raw.length >= 3 && v.includes(raw)));
+    setCheckedAnswers((prev) => ({
+      ...prev,
+      [word.id]: {
+        ok,
+        text: ok
+          ? `Вірно! (${word.uk})`
+          : `Перевір переклад: натисни «Показати переклад» нижче.`,
+      },
+    }));
+  };
+
+  const startRowLongPress = (wordId: number, e: React.PointerEvent) => {
+    if (selectionMode) return;
+    if ((e.target as HTMLElement).closest('button, input')) return;
+    longPressStartRef.current = { x: e.clientX, y: e.clientY };
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      suppressNextRowClickRef.current = true;
+      setSelectionMode(true);
+      setSelectedIds((prev) => (prev.includes(wordId) ? prev : [...prev, wordId]));
+    }, 450);
+  };
+
+  const moveRowLongPress = (e: React.PointerEvent) => {
+    if (!longPressStartRef.current || !longPressTimerRef.current) return;
+    const dx = Math.abs(e.clientX - longPressStartRef.current.x);
+    const dy = Math.abs(e.clientY - longPressStartRef.current.y);
+    if (dx > 10 || dy > 10) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+      longPressStartRef.current = null;
+    }
+  };
+
+  const cancelRowLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
   };
 
   const handleClearAllWords = async () => {
     setClearingAll(true);
     try {
+      const snapshot = [...wordsList];
       await apiFetch('/api/words/clear', { method: 'DELETE' });
       setConfirmClearAll(false);
       setSelectedWord(null);
+      if (snapshot.length > 0) {
+        showUndoToast(snapshot, `Очищено словник (${snapshot.length})`);
+      }
       await loadWords();
       onWordsChanged?.();
     } finally {
@@ -478,8 +646,16 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     [wordsList]
   );
 
+  const todayRepeatCount = useMemo(
+    () => wordsList.filter((w) => isWordInTodayRepeat(w, effectiveToday)).length,
+    [wordsList, effectiveToday]
+  );
+
   const filtered = useMemo(() => {
     return wordsList.filter((w) => {
+      if (todayRepeatOnly && !isWordInTodayRepeat(w, effectiveToday)) {
+        return false;
+      }
       const q = search.trim().toLowerCase();
       const matchQuery =
         !q ||
@@ -522,6 +698,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
     });
   }, [
     wordsList,
+    todayRepeatOnly,
+    effectiveToday,
     search,
     statusFilter,
     topicFilter,
@@ -563,7 +741,27 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 whitespace-nowrap shrink-0"
             >
               <Plus className="h-4 w-4" />
-              Додати слово / вираз
+              Додати слово
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectionMode) {
+                  setSelectionMode(false);
+                  setSelectedIds([]);
+                  setConfirmBulkDelete(false);
+                } else {
+                  setSelectionMode(true);
+                }
+              }}
+              className={`min-h-[44px] inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                selectionMode
+                  ? 'border-emerald-500 bg-emerald-950/50 text-emerald-200'
+                  : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              <CheckSquare className="h-4 w-4" />
+              {selectionMode ? 'Скасувати вибір' : 'Вибрати'}
             </button>
             <button
               onClick={() => setShowStructuredImport(true)}
@@ -579,7 +777,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-sky-700/70 bg-sky-950/30 px-3.5 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-950/50 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {syncingCurated ? 'Додавання...' : 'Додати всі базові слова'}
+                {syncingCurated ? 'Додавання...' : 'Базові слова'}
               </button>
             )}
             {aiQueueCount > 0 && (
@@ -589,35 +787,110 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-amber-700/70 bg-amber-950/30 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-950/50 whitespace-nowrap shrink-0 disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${verifyingQueue ? 'animate-spin' : ''}`} />
-                {verifyingQueue ? 'Перевірка...' : `Перевірити чергу AI (${aiQueueCount})`}
+                {verifyingQueue ? 'Перевірка...' : `Перевірити AI (${aiQueueCount})`}
               </button>
             )}
             <button
               onClick={handleExportCsv}
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <Download className="h-4 w-4" />
-              Експорт CSV
+              CSV
             </button>
             <button
               onClick={() => setShowCsvModal(true)}
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4" />
-              Імпорт CSV
+              Імпорт
             </button>
             {wordsList.length > 0 && (
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-rose-900/70 px-3.5 py-2 text-xs font-medium text-rose-400 hover:bg-rose-950/40 whitespace-nowrap shrink-0"
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-rose-900/70 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-950/40 whitespace-nowrap shrink-0"
               >
                 <Trash2 className="h-4 w-4" />
-                Очистити словник
+                Очистити
               </button>
             )}
           </div>
         </div>
+
+        {/* Multi-select action bar */}
+        {selectionMode && (
+          <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs sm:text-sm font-semibold text-emerald-200 tabular-nums">
+                Вибрано: {selectedIds.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const visibleIds = filtered.map((w) => w.id);
+                  const allVisibleSelected =
+                    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+                  if (allVisibleSelected) {
+                    setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+                  } else {
+                    setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                  }
+                }}
+                className="min-h-[36px] rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              >
+                {filtered.length > 0 && filtered.every((w) => selectedIds.includes(w.id))
+                  ? 'Зняти видимі'
+                  : `Вибрати видимі (${filtered.length})`}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedIds.length > 0 && !confirmBulkDelete && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-rose-700 px-4 text-xs font-semibold text-white hover:bg-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Видалити вибрані ({selectedIds.length})
+                </button>
+              )}
+              {confirmBulkDelete && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-rose-200 font-medium">
+                    Підтвердити видалення {selectedIds.length} слів?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={handleBulkDeleteSelected}
+                    className="min-h-[36px] rounded-lg bg-rose-700 px-3.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-60"
+                  >
+                    {bulkDeleting ? 'Видаляю...' : 'Так, видалити'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="min-h-[36px] rounded-lg border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800"
+                  >
+                    Ні
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode(false);
+                  setSelectedIds([]);
+                  setConfirmBulkDelete(false);
+                }}
+                className="min-h-[38px] rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Закрити
+              </button>
+            </div>
+          </div>
+        )}
 
         {confirmClearAll && (
           <div className="rounded-xl border border-rose-800/80 bg-rose-950/40 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -722,8 +995,19 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
           </div>
         </div>
 
-        {/* Status Chips */}
+        {/* Status Chips + "Повторюю сьогодні" */}
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-800/80 p-1">
+          <button
+            type="button"
+            onClick={() => setTodayRepeatOnly((v) => !v)}
+            className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+              todayRepeatOnly
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-amber-300 hover:bg-slate-900/60'
+            }`}
+          >
+            Повторюю сьогодні ({todayRepeatCount})
+          </button>
           {['усі', ...STATUSES, 'перевірити'].map((st) => (
             <button
               key={st}
@@ -739,7 +1023,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
           ))}
         </div>
 
-        {/* Category Filter Strip (Phrases, Phrasal Verbs, Verbs, Nouns, Adjectives, Frequent) */}
+        {/* Category Filter Strip */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {PRACTICE_CATEGORY_CHIPS.map((chip) => {
             const count =
@@ -764,107 +1048,223 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
         </div>
       </div>
 
-      {/* Main Split: Word List + Word Detail */}
+      {/* Main Split: Accordion Word List + Word Detail */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-6 rounded-2xl border border-slate-800 bg-slate-900 overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5 text-[11px] text-slate-400">
+            <span>Тапни по слову, щоб відкрити/сховати переклад · Затисни рядок для вибору</span>
+          </div>
+
           {loading ? (
             <div className="p-8 text-center text-sm text-slate-400">Завантаження словника...</div>
           ) : filtered.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">
-              Немає слів за вибраними фільтрами. Натисніть «Додати слово / вираз» або завантажте фідбек репетитора.
+              Немає слів за вибраними фільтрами. Натисніть «Додати слово» або змініть фільтр.
             </div>
           ) : (
             <ul className="divide-y divide-slate-800">
-              {filtered.map((w) => (
-                <li
-                  key={w.id}
-                  className={`px-4 sm:px-5 py-4 transition-colors hover:bg-slate-800/50 ${
-                    selectedWord?.id === w.id ? 'bg-slate-800/70' : ''
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedWord(w)}
-                      className="min-w-0 flex-1 text-left"
-                    >
-                      <div className="space-y-1">
-                        <p className="text-base font-semibold text-slate-100 leading-snug break-words">
+              {filtered.map((w) => {
+                const isExpanded = Boolean(expandedWordIds[w.id]);
+                const isSelected = selectedIds.includes(w.id);
+                const typed = typingAnswers[w.id] || '';
+                const checkInfo = checkedAnswers[w.id];
+
+                return (
+                  <li
+                    key={w.id}
+                    onPointerDown={(e) => startRowLongPress(w.id, e)}
+                    onPointerMove={moveRowLongPress}
+                    onPointerUp={cancelRowLongPress}
+                    onPointerCancel={cancelRowLongPress}
+                    className={`px-4 sm:px-5 py-3.5 transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-950/35'
+                        : selectedWord?.id === w.id
+                          ? 'bg-slate-800/50'
+                          : 'hover:bg-slate-800/35'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2.5">
+                      {selectionMode && (
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectWordId(w.id)}
+                          aria-label={`Вибрати ${w.en}`}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-emerald-400 shrink-0"
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="h-5 w-5" />
+                          ) : (
+                            <Square className="h-5 w-5 text-slate-500" />
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (suppressNextRowClickRef.current) {
+                            suppressNextRowClickRef.current = false;
+                            return;
+                          }
+                          if (selectionMode) {
+                            toggleSelectWordId(w.id);
+                          } else {
+                            toggleAccordionWord(w.id);
+                          }
+                        }}
+                        className="min-w-0 flex-1 min-h-[40px] flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="text-base font-semibold text-slate-100 leading-snug break-words">
                           {w.en}
+                        </span>
+                        {!selectionMode && (
+                          <span className="shrink-0 text-slate-500">
+                            {isExpanded ? (
+                              <ChevronUp className="h-4 w-4 text-emerald-400" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" />
+                            )}
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => speakEnglishWord(w.en, accent, w.audioUrl)}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                          aria-label={`Озвучити ${w.en}`}
+                          title="Озвучити"
+                        >
+                          <Volume2 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWord(selectedWord?.id === w.id ? null : w)}
+                          className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-slate-700 ${
+                            selectedWord?.id === w.id ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-100'
+                          }`}
+                          aria-label={`Картка слова ${w.en}`}
+                          title="Детальна картка"
+                        >
+                          <Info className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(w)}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-300 hover:bg-slate-700 hover:text-emerald-300"
+                          aria-label={`Редагувати ${w.en}`}
+                          title="Редагувати"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDeleteId(confirmDeleteId === w.id ? null : w.id)
+                          }
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-rose-400 hover:bg-rose-950/60"
+                          aria-label={`Видалити ${w.en}`}
+                          title="Видалити"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Accordion Expanded Translation Panel */}
+                    {isExpanded && (
+                      <div className="mt-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1.5">
+                        <p className="text-sm font-semibold text-emerald-300 break-words">
+                          {w.uk}
                         </p>
                         {w.ipa && (
-                          <p className="font-mono-script text-xs text-emerald-400">
-                            {w.ipa}
-                          </p>
+                          <p className="font-mono-script text-xs text-slate-300">{w.ipa}</p>
+                        )}
+                        {w.usageUk && (
+                          <p className="text-xs text-slate-400 leading-relaxed">{w.usageUk}</p>
+                        )}
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          {w.partOfSpeech ? `${w.partOfSpeech} · ` : ''}
+                          Стан: {w.status} · Повторень: {w.repetitionCount ?? w.card?.reps ?? 0}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Inline Recall Answer Input (hides translation immediately while typing) */}
+                    {!selectionMode && (
+                      <div className="mt-2.5 flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={typed}
+                          onChange={(e) => handleRecallTypingChange(w.id, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleCheckRecallAnswer(w);
+                            }
+                          }}
+                          placeholder="Перевір себе: впиши переклад..."
+                          className="min-h-[36px] flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-600 focus:outline-none"
+                        />
+                        {typed.trim().length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleCheckRecallAnswer(w)}
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 text-xs font-semibold text-slate-100 hover:bg-slate-700 shrink-0"
+                          >
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            Перевірити
+                          </button>
+                        )}
+                        {checkInfo && (
+                          <button
+                            type="button"
+                            onClick={() => toggleAccordionWord(w.id)}
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800 shrink-0"
+                          >
+                            {isExpanded ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            {isExpanded ? 'Сховати' : 'Показати'}
+                          </button>
                         )}
                       </div>
-                      <p className="mt-1.5 text-sm text-slate-300 leading-snug break-words">
-                        {w.uk}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-400 tabular-nums">
-                        {w.partOfSpeech ? `${w.partOfSpeech} · ` : ''}
-                        Повторень: {w.repetitionCount ?? w.card?.reps ?? 0} ·{' '}
-                        {w.aiVerified ? 'AI ✓' : 'У черзі AI'}
-                        {w.needsReview ? ' · перевірити' : ''}
-                      </p>
-                    </button>
+                    )}
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => speakEnglishWord(w.en, accent, w.audioUrl)}
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                        aria-label={`Озвучити ${w.en}`}
-                        title="Озвучити"
+                    {checkInfo && (
+                      <p
+                        className={`mt-1.5 text-xs font-medium ${
+                          checkInfo.ok ? 'text-emerald-400' : 'text-amber-300'
+                        }`}
                       >
-                        <Volume2 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(w)}
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-300 hover:bg-slate-700 hover:text-emerald-300"
-                        aria-label={`Редагувати ${w.en}`}
-                        title="Редагувати"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmDeleteId(confirmDeleteId === w.id ? null : w.id)
-                        }
-                        className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-rose-400 hover:bg-rose-950/60"
-                        aria-label={`Видалити ${w.en}`}
-                        title="Видалити"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
+                        {checkInfo.text}
+                      </p>
+                    )}
 
-                  {confirmDeleteId === w.id && (
-                    <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs">
-                      <span className="text-rose-200">Видалити «{w.en}»?</span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteWord(w.id)}
-                          className="rounded-lg bg-rose-700 px-3 py-1 font-semibold text-white hover:bg-rose-600"
-                        >
-                          Видалити
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
-                        >
-                          Ні
-                        </button>
+                    {confirmDeleteId === w.id && (
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs">
+                        <span className="text-rose-200">Видалити «{w.en}»?</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWord(w.id)}
+                            className="rounded-lg bg-rose-700 px-3 py-1 font-semibold text-white hover:bg-rose-600"
+                          >
+                            Видалити
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
+                          >
+                            Ні
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </li>
-              ))}
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -1584,6 +1984,26 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({ accent, onWordsC
               {structuredImporting ? 'Розбір і перевірка AI...' : 'Розібрати й додати в словник'}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Undo Snackbar after deleting word(s) */}
+      {undoSnackbar && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3 shadow-2xl"
+        >
+          <span className="text-xs sm:text-sm font-medium text-slate-100">
+            {undoSnackbar.label}
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Скасувати
+          </button>
         </div>
       )}
     </div>

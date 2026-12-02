@@ -29,11 +29,16 @@ import type {
 import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
 import { GrammarPracticeTab } from './GrammarPracticeTab.tsx';
 import { AccordionRecallGame } from './AccordionRecallGame.tsx';
+import { SwipeRecallDeck } from './SwipeRecallDeck.tsx';
+import { DictionaryView } from './DictionaryView.tsx';
+import { EnglishUsefulLinksBlock } from './EnglishUsefulLinksBlock.tsx';
+import { isWordInTodayRepeat } from '../lib/notifications.ts';
 import {
   AlertCircle,
-  ArrowLeft,
+  BookMarked,
   BookOpen,
   Brain,
+  Check,
   CheckCircle2,
   Code2,
   Edit3,
@@ -41,6 +46,8 @@ import {
   FileUp,
   HelpCircle,
   Layers,
+  Link2,
+  ListChecks,
   MessageSquareQuote,
   Plus,
   RefreshCw,
@@ -53,11 +60,24 @@ import {
   XCircle,
 } from 'lucide-react';
 
+export type EnglishOuterTab = 'dictionary' | 'tasks';
+export type EnglishTaskMode =
+  | 'swipes'
+  | 'today_repeat'
+  | 'accordion_game'
+  | 'exercises'
+  | 'links_tasks';
+
 interface EnglishWorkspaceProps {
   dashboard: DashboardResponse;
+  initialOuterTab?: EnglishOuterTab;
+  initialTaskMode?: EnglishTaskMode;
+  focusedWordId?: number | null;
+  onClearFocusedWord?: () => void;
   initialLessonId?: number | null;
   initialTab?: EnglishTab;
-  onBack: () => void;
+  refreshSignal?: number;
+  onBack?: () => void;
   onRefresh: () => void;
   onOpenDeveloperWindow?: () => void;
 }
@@ -275,16 +295,40 @@ const MATCH_PAGE_SIZE = 10;
 
 export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   dashboard,
+  initialOuterTab = 'tasks',
+  initialTaskMode = 'swipes',
+  focusedWordId = null,
+  onClearFocusedWord,
   initialLessonId,
   initialTab = 'daily',
-  onBack,
+  refreshSignal = 0,
   onRefresh,
   onOpenDeveloperWindow,
 }) => {
+  const [outerTab, setOuterTab] = useState<EnglishOuterTab>(initialOuterTab);
+  const [taskMode, setTaskMode] = useState<EnglishTaskMode>(initialTaskMode);
+  const [swipePool, setSwipePool] = useState<'due' | 'today_repeat' | 'new' | 'all'>('due');
   const [tab, setTab] = useState<EnglishTab>(initialTab);
+
+  useEffect(() => {
+    setOuterTab(initialOuterTab);
+  }, [initialOuterTab]);
+
+  useEffect(() => {
+    setTaskMode(initialTaskMode);
+  }, [initialTaskMode]);
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (focusedWordId) {
+      setOuterTab('tasks');
+      setTaskMode('swipes');
+    }
+  }, [focusedWordId]);
+
   const [showTaskModal, setShowTaskModal] = useState(false);
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [manualAddMsg, setManualAddMsg] = useState<string | null>(null);
@@ -406,7 +450,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
   useEffect(() => {
     void loadWorkspaceData();
-  }, []);
+  }, [refreshSignal]);
 
   const newWordsList = dailyPack?.newWords || userWords.filter((w) => w.status === 'нове');
   const reviewWordsList = dailyPack?.reviewWords || userWords.filter((w) => w.status !== 'нове');
@@ -1014,39 +1058,95 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     await loadWorkspaceData();
   };
 
+  const todayRepeatWords = useMemo(() => {
+    const filtered = userWords.filter((w) => isWordInTodayRepeat(w, dashboard.today));
+    if (!focusedWordId) return filtered;
+    const focused = userWords.find((w) => w.id === focusedWordId);
+    if (!focused) return filtered;
+    return [focused, ...filtered.filter((w) => w.id !== focusedWordId)];
+  }, [userWords, dashboard.today, focusedWordId]);
+
+  const swipeDeckWords = useMemo(() => {
+    let base: WordItem[];
+    if (swipePool === 'today_repeat') {
+      base = userWords.filter((w) => isWordInTodayRepeat(w, dashboard.today));
+    } else if (swipePool === 'new') {
+      base = userWords.filter((w) => w.status === 'нове');
+    } else if (swipePool === 'all') {
+      base = [...userWords];
+    } else {
+      // 'due': today_repeat + unlearned/in-progress words sorted by priority
+      const unlearned = userWords.filter(
+        (w) => isWordInTodayRepeat(w, dashboard.today) || (w.status !== 'вивчила' && w.status !== 'знаю')
+      );
+      base = sortWordsByPriority(unlearned.length > 0 ? unlearned : userWords);
+    }
+    if (focusedWordId) {
+      const target = userWords.find((w) => w.id === focusedWordId);
+      if (target) {
+        return [target, ...base.filter((w) => w.id !== focusedWordId)];
+      }
+    }
+    return base;
+  }, [userWords, swipePool, dashboard.today, focusedWordId]);
+
+  const focusedWordObj = useMemo(
+    () => (focusedWordId ? userWords.find((w) => w.id === focusedWordId) || null : null),
+    [userWords, focusedWordId]
+  );
+
+  const englishTasks = useMemo(
+    () => dashboard.tasks.filter((t) => t.track === 'english'),
+    [dashboard.tasks]
+  );
+
+  const handleToggleEnglishTask = async (taskId: number, currentCompleted: boolean) => {
+    await apiFetch(`/api/tasks/${taskId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ completed: !currentCompleted }),
+    });
+    onRefresh();
+  };
+
+  const handleDeleteEnglishTask = async (taskId: number) => {
+    await apiFetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
+    onRefresh();
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
+    <div className="space-y-5">
+      {/* Main Two-Tab Switcher at Top: Словник / Завдання */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="grid grid-cols-2 rounded-2xl border border-slate-800 bg-slate-900 p-1.5 min-w-[260px] flex-1 sm:flex-none sm:w-80">
           <button
-            onClick={onBack}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
-            aria-label="Назад"
+            type="button"
+            onClick={() => setOuterTab('dictionary')}
+            className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+              outerTab === 'dictionary'
+                ? 'bg-emerald-700 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
           >
-            <ArrowLeft className="h-5 w-5" />
+            <BookMarked className="h-4 w-4" />
+            Словник ({userWords.length})
           </button>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">
-              Англійська · Рівень {APP_CONFIG.targetLevelLabel}
-            </h1>
-            <p className="text-xs text-slate-400">
-              Нові слова та повторення · Англійська IPA-транскрипція · Текст і питання · Фрази · Фідбек репетитора
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setOuterTab('tasks')}
+            className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+              outerTab === 'tasks'
+                ? 'bg-emerald-700 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Layers className="h-4 w-4" />
+            Завдання
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenDeveloperWindow && (
-            <button
-              onClick={onOpenDeveloperWindow}
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-            >
-              <Code2 className="h-4 w-4 text-emerald-400" />
-              Вікно розробника
-            </button>
-          )}
           <button
+            type="button"
             onClick={() => setShowTaskModal(true)}
             className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap shrink-0"
           >
@@ -1054,46 +1154,288 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             Додати завдання
           </button>
           <button
+            type="button"
             onClick={() => setShowNoteModal(true)}
             className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <FileText className="h-4 w-4" />
             Нотатка
           </button>
+          {onOpenDeveloperWindow && (
+            <button
+              type="button"
+              onClick={onOpenDeveloperWindow}
+              aria-label="Вікно розробника"
+              title="Вікно розробника"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-emerald-400 hover:bg-slate-800 shrink-0"
+            >
+              <Code2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-900 border border-slate-800 p-1.5">
-        {[
-          { id: 'daily', label: `Слова дня (${newWordsList.length}+${reviewWordsList.length})` },
-          { id: 'grammar', label: 'Граматика і лайфхаки (22)' },
-          { id: 'words_practice', label: `6 ігор (${userWords.length})` },
-          { id: 'translation', label: 'Текст і питання (UK→EN)' },
-          { id: 'phrases', label: 'Фрази й вирази' },
-          { id: 'tutor_feedback', label: `Фідбек репетитора (${tutorHistory.length})` },
-          { id: 'weekly', label: 'Тема тижня' },
-          { id: 'mistakes', label: `Помилки (${mistakesList.filter((m) => !m.resolved).length})` },
-        ].map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id as EnglishTab)}
-            className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === t.id
-                ? 'bg-slate-800 text-slate-100 shadow-sm'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {manualAddMsg && (
-        <div className="rounded-xl border border-emerald-900 bg-emerald-950/50 px-4 py-3 text-xs font-medium text-emerald-300">
-          {manualAddMsg}
-        </div>
+      {/* OUTER TAB 1: СЛОВНИК */}
+      {outerTab === 'dictionary' && (
+        <DictionaryView
+          accent={dashboard.user.accent}
+          todayIso={dashboard.today}
+          refreshSignal={refreshSignal}
+          onWordsChanged={() => {
+            void loadWorkspaceData();
+            onRefresh();
+          }}
+        />
       )}
+
+      {/* OUTER TAB 2: ЗАВДАННЯ */}
+      {outerTab === 'tasks' && (
+        <div className="space-y-5">
+          {/* Top Task Mode Bar (all category navigation at top, never bottom) */}
+          <div className="flex flex-wrap gap-1.5 rounded-2xl border border-slate-800 bg-slate-900 p-1.5">
+            {[
+              { id: 'swipes' as const, label: 'Свайпи: Знаю / Не знаю' },
+              {
+                id: 'today_repeat' as const,
+                label: `Повторюю сьогодні (${todayRepeatWords.length})`,
+              },
+              { id: 'accordion_game' as const, label: 'Папір-гармошка (6 циклів)' },
+              { id: 'exercises' as const, label: 'Вправи, граматика і текст' },
+              {
+                id: 'links_tasks' as const,
+                label: `Посилання та задачі (${englishTasks.filter((t) => !t.completed).length})`,
+              },
+            ].map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setTaskMode(mode.id)}
+                className={`min-h-[40px] rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  taskMode === mode.id
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
+          {focusedWordObj && (taskMode === 'swipes' || taskMode === 'today_repeat') && (
+            <div className="mx-auto max-w-md flex items-center justify-between gap-2 rounded-xl border border-emerald-700/70 bg-emerald-950/40 px-4 py-2.5 text-xs text-emerald-200">
+              <span>
+                Слово з нагадування: <strong className="text-white">{focusedWordObj.en}</strong>
+              </span>
+              {onClearFocusedWord && (
+                <button
+                  type="button"
+                  onClick={onClearFocusedWord}
+                  className="text-emerald-300 hover:text-white underline shrink-0"
+                >
+                  Скинути
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* TASK MODE 1: SWIPES */}
+          {taskMode === 'swipes' && (
+            <div className="space-y-4">
+              <div className="mx-auto max-w-md flex flex-wrap items-center justify-center gap-1.5">
+                {[
+                  { id: 'due' as const, label: 'Пріоритет до повторення' },
+                  { id: 'today_repeat' as const, label: `Повторюю сьогодні (${todayRepeatWords.length})` },
+                  { id: 'new' as const, label: `Нові (${newWordsList.length})` },
+                  { id: 'all' as const, label: `Усі (${userWords.length})` },
+                ].map((pool) => (
+                  <button
+                    key={pool.id}
+                    type="button"
+                    onClick={() => setSwipePool(pool.id)}
+                    className={`min-h-[34px] rounded-xl px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                      swipePool === pool.id
+                        ? 'bg-slate-100 text-slate-900 font-semibold'
+                        : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {pool.label}
+                  </button>
+                ))}
+              </div>
+
+              <SwipeRecallDeck
+                words={swipeDeckWords}
+                accent={dashboard.user.accent}
+                focusedWordId={focusedWordId}
+                onRefresh={() => {
+                  void loadWorkspaceData();
+                  onRefresh();
+                }}
+                onWordProcessed={(w) => {
+                  if (focusedWordId === w.id) onClearFocusedWord?.();
+                }}
+              />
+            </div>
+          )}
+
+          {/* TASK MODE 2: ПОМОВТОРИТИ СЬОГОДНІ */}
+          {taskMode === 'today_repeat' && (
+            <div className="space-y-4">
+              <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3 text-xs text-slate-300">
+                Слова зі статусом «Не знаю» та заплановані на сьогодні ({todayRepeatWords.length}).
+                Свайп вправо («Знаю») переносить слово до вивчених; «Не знаю» залишає тут.
+              </div>
+              <SwipeRecallDeck
+                words={todayRepeatWords}
+                accent={dashboard.user.accent}
+                focusedWordId={focusedWordId}
+                emptyTitle="На сьогодні все повторено"
+                emptyDescription="У категорії «Повторюю сьогодні» більше немає активних слів."
+                onRefresh={() => {
+                  void loadWorkspaceData();
+                  onRefresh();
+                }}
+                onWordProcessed={(w) => {
+                  if (focusedWordId === w.id) onClearFocusedWord?.();
+                }}
+              />
+            </div>
+          )}
+
+          {/* TASK MODE 3: ACCORDION GAME */}
+          {taskMode === 'accordion_game' && (
+            <AccordionRecallGame
+              practiceWords={userWords}
+              allWords={userWords}
+              accent={dashboard.user.accent}
+              onCompleteRound={async (results) => {
+                for (const res of results) {
+                  await apiFetch('/api/exercises/attempt', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      wordId: res.wordId,
+                      exerciseType: 'accordion_recall',
+                      userAnswer: res.userAnswer,
+                      isCorrect: res.isCorrect,
+                    }),
+                  }).catch(() => {});
+                }
+                await loadWorkspaceData();
+                onRefresh();
+              }}
+            />
+          )}
+
+          {/* TASK MODE 5: LINKS & TASKS */}
+          {taskMode === 'links_tasks' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-6">
+                <EnglishUsefulLinksBlock />
+              </div>
+
+              <section className="lg:col-span-6 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ListChecks className="h-5 w-5 text-emerald-400" />
+                    <h2 className="text-base font-bold text-slate-100">
+                      Завдання з англійської ({englishTasks.length})
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTaskModal(true)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Додати завдання
+                  </button>
+                </div>
+
+                {englishTasks.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Поки немає запланованих завдань з англійської. Натисни «Додати завдання» вище.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-800">
+                    {englishTasks.map((t) => (
+                      <li key={t.id} className="py-3 flex items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEnglishTask(t.id, t.completed)}
+                          className="min-w-0 flex-1 flex items-start gap-2.5 text-left"
+                        >
+                          <span
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                              t.completed
+                                ? 'border-emerald-500 bg-emerald-600 text-white'
+                                : 'border-slate-600 bg-slate-950'
+                            }`}
+                          >
+                            {t.completed && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <span className="min-w-0">
+                            <span
+                              className={`block text-sm font-medium ${
+                                t.completed ? 'line-through text-slate-500' : 'text-slate-100'
+                              }`}
+                            >
+                              {t.title}
+                            </span>
+                            <span className="block text-[11px] text-slate-400 tabular-nums">
+                              Дедлайн: {t.deadlineAt.replace('T', ' ')}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteEnglishTask(t.id)}
+                          aria-label="Видалити завдання"
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* TASK MODE 4: ALL EXERCISES, GRAMMAR, TRANSLATION, TUTOR FEEDBACK */}
+          {taskMode === 'exercises' && (
+            <div className="space-y-5">
+              {/* Exercise Sub-Navigation Tabs at Top */}
+              <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-900 border border-slate-800 p-1.5">
+                {[
+                  { id: 'words_practice', label: `Ігри зі словами (${userWords.length})` },
+                  { id: 'daily', label: `Слова дня (${newWordsList.length}+${reviewWordsList.length})` },
+                  { id: 'grammar', label: 'Граматика (22)' },
+                  { id: 'translation', label: 'Текст і питання (UK→EN)' },
+                  { id: 'phrases', label: 'Фрази й вирази' },
+                  { id: 'tutor_feedback', label: `Фідбек репетитора (${tutorHistory.length})` },
+                  { id: 'weekly', label: 'Тема тижня' },
+                  { id: 'mistakes', label: `Помилки (${mistakesList.filter((m) => !m.resolved).length})` },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setTab(t.id as EnglishTab)}
+                    className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      tab === t.id
+                        ? 'bg-slate-800 text-slate-100 shadow-sm'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {manualAddMsg && (
+                <div className="rounded-xl border border-emerald-900 bg-emerald-950/50 px-4 py-3 text-xs font-medium text-emerald-300">
+                  {manualAddMsg}
+                </div>
+              )}
 
       {/* TAB: DETAILED GRAMMAR & LIFEHACKS */}
       {tab === 'grammar' && (
@@ -1717,21 +2059,21 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                   </div>
 
                   {isFlipped && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      {[
-                        { r: 1 as const, label: 'Знову (помилка)' },
-                        { r: 2 as const, label: 'Важко' },
-                        { r: 3 as const, label: 'Добре' },
-                        { r: 4 as const, label: 'Легко' },
-                      ].map((btn) => (
-                        <button
-                          key={btn.r}
-                          onClick={() => handleFlipRate(btn.r)}
-                          className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm font-semibold text-slate-100 hover:bg-slate-800"
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleFlipRate(1)}
+                        className="min-h-[48px] rounded-2xl border border-rose-800/80 bg-rose-950/40 px-4 text-sm font-bold text-rose-200 hover:bg-rose-900/60"
+                      >
+                        Не знаю
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleFlipRate(4)}
+                        className="min-h-[48px] rounded-2xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-600"
+                      >
+                        Знаю
+                      </button>
                     </div>
                   )}
                 </div>
@@ -3163,6 +3505,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                   </p>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
             </div>
           )}
         </div>

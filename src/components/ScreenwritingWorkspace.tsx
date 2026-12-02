@@ -3,6 +3,7 @@ import { apiFetch } from '../lib/api.ts';
 import type {
   DashboardResponse,
   ScreenplayAnalysisNoteItem,
+  ScreenwritingDayRecord,
   StoryIdeaItem,
 } from '../types/app.ts';
 import {
@@ -14,13 +15,16 @@ import screenwritingDeskImg from '../assets/images/screenwriting_desk_scene_1796
 import {
   ArrowLeft,
   BookOpen,
+  CalendarDays,
   Check,
   CheckCircle2,
+  ClipboardList,
   Edit3,
   Feather,
   FileText,
   Film,
   Lightbulb,
+  PenLine,
   Plus,
   Sparkles,
   Trash2,
@@ -28,7 +32,7 @@ import {
 
 interface ScreenwritingWorkspaceProps {
   dashboard: DashboardResponse;
-  onBack: () => void;
+  onBack?: () => void;
   onRefresh: () => void;
 }
 
@@ -46,6 +50,13 @@ interface ScreenwritingResponse {
   };
 }
 
+interface DailyBlocksResponse {
+  today: string;
+  current: ScreenwritingDayRecord;
+  previousDayPlan: { date: string; text: string } | null;
+  history: ScreenwritingDayRecord[];
+}
+
 const IDEA_STATUSES = ['нова', 'в розробці', 'синопсис', 'у сценарії'];
 
 export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
@@ -53,8 +64,17 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   onBack,
   onRefresh,
 }) => {
-  const [activeTab, setActiveTab] = useState<'daily_analysis' | 'my_ideas'>('daily_analysis');
+  const [activeTab, setActiveTab] = useState<'three_windows' | 'daily_analysis' | 'my_ideas'>('three_windows');
   const [data, setData] = useState<ScreenwritingResponse | null>(null);
+
+  // 3 Main Windows State (all fields optional)
+  const [analysisText, setAnalysisText] = useState('');
+  const [resultText, setResultText] = useState('');
+  const [nextDayPlanText, setNextDayPlanText] = useState('');
+  const [previousDayPlan, setPreviousDayPlan] = useState<{ date: string; text: string } | null>(null);
+  const [dailyHistory, setDailyHistory] = useState<ScreenwritingDayRecord[]>([]);
+  const [savingWindows, setSavingWindows] = useState(false);
+  const [windowsFeedback, setWindowsFeedback] = useState<string | null>(null);
 
   // Daily Checklist (Read, Analyze, Write >= 5 pages)
   const [analyzedAndRead, setAnalyzedAndRead] = useState(false);
@@ -89,18 +109,50 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   const [showNoteModal, setShowNoteModal] = useState(false);
 
   const loadData = async () => {
-    const res = await apiFetch<ScreenwritingResponse>('/api/screenwriting');
+    const [res, blocks] = await Promise.all([
+      apiFetch<ScreenwritingResponse>('/api/screenwriting'),
+      apiFetch<DailyBlocksResponse>('/api/screenwriting/daily-blocks'),
+    ]);
     setData(res);
     if (res.todayChecklist) {
       setAnalyzedAndRead(res.todayChecklist.analyzedAndRead);
       setDidWriteToday(res.todayChecklist.didWriteToday);
       setPagesWritten(res.todayChecklist.pagesWritten || 5);
     }
+    setAnalysisText(blocks.current?.analysis || '');
+    setResultText(blocks.current?.result || '');
+    setNextDayPlanText(blocks.current?.nextDayPlan || '');
+    setPreviousDayPlan(blocks.previousDayPlan || null);
+    setDailyHistory(blocks.history || []);
   };
 
   useEffect(() => {
     void loadData();
   }, []);
+
+  const handleSaveThreeWindows = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingWindows(true);
+    setWindowsFeedback(null);
+    try {
+      await apiFetch('/api/screenwriting/daily-blocks', {
+        method: 'POST',
+        body: JSON.stringify({
+          date: dashboard.today,
+          analysis: analysisText,
+          result: resultText,
+          nextDayPlan: nextDayPlanText,
+        }),
+      });
+      setWindowsFeedback('Записи збережено ✓ План на наступний день автоматично з’явиться завтра.');
+      await loadData();
+      onRefresh();
+    } catch (err: unknown) {
+      setWindowsFeedback(err instanceof Error ? err.message : 'Помилка збереження');
+    } finally {
+      setSavingWindows(false);
+    }
+  };
 
   if (!data) {
     return (
@@ -300,23 +352,23 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   const pagesReady = Number(pagesWritten) >= 5;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
+    <div className="space-y-5">
+      {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <button
-            onClick={onBack}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
-            aria-label="Назад"
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </button>
+          {onBack && (
+            <button
+              onClick={onBack}
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
+              aria-label="Назад"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+          )}
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">
-              Сценаристика · Практика й Мої ідеї
-            </h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">Сценаристика</h1>
             <p className="text-xs text-slate-400">
-              Прочитати сценарій · Проаналізувати фільм за єдиними питаннями · Написати мінімум 5 сторінок · Банк власних ідей
+              Аналіз інших сценаріїв · Що фактично написав · Плани на наступний день
             </p>
           </div>
         </div>
@@ -339,26 +391,19 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Hero Banner */}
-      <div className="relative overflow-hidden rounded-2xl border border-slate-800">
-        <img
-          src={screenwritingDeskImg}
-          alt="Робочий стіл сценаристки"
-          referrerPolicy="no-referrer"
-          className="h-36 sm:h-44 w-full object-cover"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent flex flex-col justify-end p-5 sm:p-6">
-          <p className="text-xs text-emerald-300">
-            Щоденна дисципліна сценаристки · Власні інсайти замість готових підказок
-          </p>
-          <h2 className="mt-1 text-xl sm:text-2xl font-bold text-white">
-            Прочитай, розбери будь-який фільм своїми очима й напиши мінімум 5 сторінок
-          </h2>
-        </div>
-      </div>
-
-      {/* Mode Tabs */}
+      {/* Mode Tabs at Top */}
       <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-800 bg-slate-900 p-1.5">
+        <button
+          onClick={() => setActiveTab('three_windows')}
+          className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'three_windows'
+              ? 'bg-emerald-700 text-white'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <PenLine className="h-4 w-4" />
+          Щоденна робота (3 вікна)
+        </button>
         <button
           onClick={() => setActiveTab('daily_analysis')}
           className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
@@ -368,7 +413,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
           }`}
         >
           <Film className="h-4 w-4" />
-          Щоденний розбір і 5+ сторінок ({data.analysisNotes.length})
+          Розбір фільмів ({data.analysisNotes.length})
         </button>
         <button
           onClick={() => setActiveTab('my_ideas')}
@@ -383,8 +428,161 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
         </button>
       </div>
 
+      {/* TAB 0: 3 WINDOWS + PREVIOUS-DAY PLAN CARRYOVER */}
+      {activeTab === 'three_windows' && (
+        <div className="space-y-5">
+          {/* Previous Day Plan Carryover Reminder */}
+          {previousDayPlan && (
+            <div className="rounded-2xl border border-amber-800/60 bg-amber-950/25 p-4 sm:p-5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+                  <CalendarDays className="h-4 w-4" />
+                  План із попереднього дня ({previousDayPlan.date})
+                </div>
+                <span className="text-[11px] text-amber-200/80">Автоматично перенесено</span>
+              </div>
+              <p className="text-sm text-amber-100 whitespace-pre-wrap leading-relaxed">
+                {previousDayPlan.text}
+              </p>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveThreeWindows} className="space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Window 1: Аналіз інших сценаріїв */}
+              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
+                <div className="flex items-center gap-2">
+                  <Film className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
+                    1. Аналіз інших сценаріїв
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Нотатки про структуру, діалоги, темп чи прийоми з прочитаного (необов’язково).
+                </p>
+                <textarea
+                  rows={7}
+                  value={analysisText}
+                  onChange={(e) => setAnalysisText(e.target.value)}
+                  placeholder="Що сподобалося або спрацювало у чужому сценарії..."
+                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+              </section>
+
+              {/* Window 2: Що фактично написав */}
+              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
+                <div className="flex items-center gap-2">
+                  <PenLine className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
+                    2. Що фактично написав
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {previousDayPlan
+                    ? 'Звірся з вчорашнім планом вище та зафіксуй зроблене за сьогодні (необов’язково).'
+                    : 'Які сцени, сторінки чи правки ти написав сьогодні (необов’язково).'}
+                </p>
+                <textarea
+                  rows={7}
+                  value={resultText}
+                  onChange={(e) => setResultText(e.target.value)}
+                  placeholder="Опиши, що вдалося написати сьогодні..."
+                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+              </section>
+
+              {/* Window 3: Плани на наступний день */}
+              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
+                <div className="flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-amber-400 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
+                    3. Плани на наступний день
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Усе, що напишеш тут, автоматично з’явиться завтра вгорі як нагадування (необов’язково).
+                </p>
+                <textarea
+                  rows={7}
+                  value={nextDayPlanText}
+                  onChange={(e) => setNextDayPlanText(e.target.value)}
+                  placeholder="Наприклад: дописати конфлікт у 2-му акті, скоротити діалог у сцені 4..."
+                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+              </section>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4">
+              <div className="text-xs text-slate-400 tabular-nums">
+                Дата запису: <strong className="text-slate-200">{dashboard.today}</strong>
+                {windowsFeedback && (
+                  <span className="ml-3 font-semibold text-emerald-400">{windowsFeedback}</span>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={savingWindows}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {savingWindows ? 'Збереження...' : 'Зберегти запис за сьогодні'}
+              </button>
+            </div>
+          </form>
+
+          {/* Compact History of Daily Screenwriting Logs */}
+          {dailyHistory.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-200">
+                Попередні дні ({dailyHistory.length})
+              </h3>
+              <div className="space-y-2.5">
+                {dailyHistory.slice(0, 7).map((item) => (
+                  <div
+                    key={item.date}
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1.5 text-xs"
+                  >
+                    <p className="font-semibold text-emerald-400 tabular-nums">{item.date}</p>
+                    {item.analysis && (
+                      <p className="text-slate-300">
+                        <strong className="text-slate-400">Аналіз:</strong> {item.analysis}
+                      </p>
+                    )}
+                    {item.result && (
+                      <p className="text-slate-200">
+                        <strong className="text-slate-400">Написано:</strong> {item.result}
+                      </p>
+                    )}
+                    {item.nextDayPlan && (
+                      <p className="text-amber-200/90">
+                        <strong className="text-amber-300">План на наступний день:</strong>{' '}
+                        {item.nextDayPlan}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {activeTab === 'daily_analysis' && (
         <div className="space-y-6">
+          {/* Hero Banner inside secondary tab */}
+          <div className="relative overflow-hidden rounded-2xl border border-slate-800">
+            <img
+              src={screenwritingDeskImg}
+              alt="Робочий стіл сценаристки"
+              referrerPolicy="no-referrer"
+              className="h-32 sm:h-40 w-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent flex flex-col justify-end p-5">
+              <h2 className="text-lg sm:text-xl font-bold text-white">
+                Розбір фільмів та щоденний чекліст
+              </h2>
+            </div>
+          </div>
           {/* Daily Checklist: Read + Analyze + Write minimum 5 pages */}
           <form
             onSubmit={handleSaveDailyChecklist}
