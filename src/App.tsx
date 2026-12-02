@@ -4,6 +4,7 @@ import {
   signInOwner,
   signInWithGoogleAccount,
 } from './lib/ownerAuth.ts';
+import { APP_CONFIG } from './config/appConfig.ts';
 import { apiFetch, speakEnglishWord } from './lib/api.ts';
 import { auth } from './lib/firebase.ts';
 import {
@@ -199,23 +200,25 @@ export default function App() {
   }, []);
 
   const connectCloudSession = useCallback(async () => {
+    if (!APP_CONFIG.firebaseEnabled) {
+      setCloud('offline');
+      setCloudError('Firebase вимкнено в config.json.');
+      await fetchDashboard();
+      return;
+    }
+
     setCloud('connecting');
     setCloudError(null);
     const user = await signInOwner();
-    if (user) {
-      try {
-        await hydrateLocalStoreFromCloud(user);
-        setCloud('online');
-        setCloudError(null);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to sync from Firestore';
-        console.error('Failed to sync from Firestore:', err);
-        setCloud('offline');
-        setCloudError(getLastCloudSyncError() || msg);
-      }
-    } else {
+    try {
+      await hydrateLocalStoreFromCloud(user);
+      setCloud('online');
+      setCloudError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не вдалося синхронізуватися з Firestore';
+      console.error('Failed to sync from Firestore:', err);
       setCloud('offline');
-      setCloudError(getLastCloudAuthError());
+      setCloudError(getLastCloudSyncError() || getLastCloudAuthError() || msg);
     }
     await fetchDashboard();
   }, [fetchDashboard]);
@@ -1046,42 +1049,42 @@ export default function App() {
                 Статус:{' '}
                 <span className={cloud === 'online' ? 'text-emerald-400' : 'text-amber-300'}>
                   {cloud === 'online'
-                    ? `Підключено (${auth.currentUser?.email || 'Firebase'})`
+                    ? auth.currentUser?.email
+                      ? `Підключено (${auth.currentUser.email})`
+                      : 'Підключено (Однокористувацька хмара Firebase)'
                     : cloud === 'connecting'
                       ? 'Підключення...'
-                      : 'Локальний режим (немає Firebase-сесії)'}
+                      : 'Локальний режим (немає доступу до Firestore)'}
                 </span>
               </p>
               {cloudError && (
                 <p className="text-rose-300 leading-relaxed">{cloudError}</p>
               )}
               <p className="text-slate-400 leading-relaxed">
-                Усі слова, видалення, прогрес повторень і фідбеки синхронізуються у Firestore після входу в Firebase-акаунт.
+                Усі слова, видалення, прогрес повторень і фідбеки зберігаються напряму у персональній базі Firestore без створення користувача.
               </p>
             </div>
 
             <div className="flex flex-col gap-2">
               <button
                 type="button"
-                disabled={cloudSigningIn}
-                onClick={() => void handleGoogleCloudConnect()}
-                className="min-h-[42px] w-full rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
-              >
-                {cloudSigningIn
-                  ? 'Підключення Google...'
-                  : cloud === 'online'
-                    ? 'Змінити Google-акаунт'
-                    : 'Увійти через Google (Firebase)'}
-              </button>
-              <button
-                type="button"
                 onClick={async () => {
                   await flushCloudAppStateSave();
                   await connectCloudSession();
                 }}
-                className="min-h-[40px] w-full rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                className="min-h-[42px] w-full rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600"
               >
                 Синхронізувати зараз
+              </button>
+              <button
+                type="button"
+                disabled={cloudSigningIn}
+                onClick={() => void handleGoogleCloudConnect()}
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-60"
+              >
+                {cloudSigningIn
+                  ? 'Підключення Google...'
+                  : 'Опціонально: увійти через Google'}
               </button>
             </div>
           </div>

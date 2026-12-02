@@ -1,9 +1,17 @@
 rules_version = '2';
 
-// Доступ лише до даних власного акаунта (users/{uid}/...).
-// Усе інше заборонено.
+// Однокористувацький режим: персональна база (users/owner_primary/...) працює без створення користувача.
+// Якщо додатково увімкнений вхід через Firebase Auth, кожен акаунт має доступ лише до users/{uid}/...
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /users/owner_primary {
+      allow read, write: if true;
+
+      match /{document=**} {
+        allow read, write: if true;
+      }
+    }
+
     match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
 

@@ -565,8 +565,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <p className="text-xs text-slate-400 leading-relaxed">
               {cloudStatus === 'online'
-                ? `Хмара активна (${auth.currentUser?.email || dashboard.user.email}). Слова, повторення, прогрес та фідбек синхронізуються з Firestore.`
-                : 'Зараз дані зберігаються лише локально у цьому браузері. Увійди через Google, щоб синхронізувати базу слів, видалення, прогрес та фідбек між пристроями.'}
+                ? auth.currentUser?.email
+                  ? `Хмара активна (${auth.currentUser.email}). Слова, повторення, прогрес та фідбек синхронізуються з Firestore.`
+                  : 'Однокористувацька хмара Firebase активна. Слова, видалення, повторення, прогрес і фідбек зберігаються в базі автоматично без створення акаунта.'
+                : 'Зараз дані зберігаються лише локально у цьому браузері. Щоб база Firestore працювала напряму без створення користувача, опублікуй правила для users/owner_primary у Firebase Console → Firestore → Rules.'}
             </p>
 
             {cloudError && (
@@ -576,29 +578,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             <div className="space-y-2">
+              {onSyncNow && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncNow()}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Синхронізувати з Firestore зараз
+                </button>
+              )}
               {onGoogleCloudSignIn && (
                 <button
                   type="button"
                   disabled={cloudSigningIn}
                   onClick={() => void onGoogleCloudSignIn()}
-                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-60"
                 >
                   <Cloud className="h-3.5 w-3.5" />
                   {cloudSigningIn
                     ? 'Підключення...'
-                    : cloudStatus === 'online'
-                      ? 'Змінити Google акаунт'
-                      : 'Увійти через Google (Firebase Sync)'}
-                </button>
-              )}
-              {onSyncNow && (
-                <button
-                  type="button"
-                  onClick={() => void onSyncNow()}
-                  className="w-full min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Синхронізувати зараз
+                    : 'Опціонально: прив’язати Google-акаунт'}
                 </button>
               )}
             </div>

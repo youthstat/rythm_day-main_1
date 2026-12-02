@@ -43,7 +43,7 @@ function mapAuthErrorToUk(err: unknown): string {
   }
 }
 
-export async function waitForInitialAuthUser(timeoutMs = 2000): Promise<User | null> {
+export async function waitForInitialAuthUser(timeoutMs = 800): Promise<User | null> {
   if (!APP_CONFIG.firebaseEnabled) return null;
   if (auth.currentUser) return auth.currentUser;
   return new Promise((resolve) => {
@@ -67,9 +67,9 @@ export async function waitForInitialAuthUser(timeoutMs = 2000): Promise<User | n
 }
 
 /**
- * Повертає активного Firebase-користувача:
- * 1) якщо вже є збережена сесія (наприклад, Google-вхід) — використовує її;
- * 2) якщо в config.json задано реальний пароль власника — входить автоматично.
+ * Повертає активного Firebase-користувача, якщо вхід увімкнений.
+ * Для однокористувацького режиму без акаунта повертає null без помилки,
+ * і синхронізація йде напряму у спільний персональний документ owner_primary.
  */
 export async function signInOwner(): Promise<User | null> {
   if (!APP_CONFIG.firebaseEnabled) return null;
@@ -85,8 +85,6 @@ export async function signInOwner(): Promise<User | null> {
     owner.password.trim().length >= 6;
 
   if (!hasCustomOwnerPassword) {
-    lastAuthError =
-      'Увійди через Google у Налаштуваннях (або задай власний пароль у config.json і ввімкни Email/Password у Firebase).';
     return null;
   }
 

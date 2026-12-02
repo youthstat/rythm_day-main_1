@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import { APP_CONFIG } from '../config/appConfig.ts';
 import { auth } from './firebase.ts';
 import {
+  getActiveCloudOwner,
   loadCloudAppState,
   queueCloudAppStateSave,
 } from './firestoreSync.ts';
@@ -539,9 +540,11 @@ function saveState(state: LocalStoreState, skipCloudSync = false, immediateCloud
   }
 }
 
-export async function hydrateLocalStoreFromCloud(user: User): Promise<void> {
+export async function hydrateLocalStoreFromCloud(user?: User | null): Promise<void> {
+  const owner = getActiveCloudOwner(user);
+  if (!owner) return;
   const local = loadState();
-  const merged = await loadCloudAppState(user, local);
+  const merged = await loadCloudAppState(owner, local);
   merged.deletedWordKeys = Array.isArray(merged.deletedWordKeys) ? merged.deletedWordKeys : [];
   merged.words = (merged.words || [])
     .filter((w) => !isWordTombstoned(merged, w.en, w.partOfSpeech))
@@ -664,8 +667,10 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         mode: 'B2 → C1',
         newWordsAllowed: 9,
         reviewLimit: 35,
-        messageUk: auth.currentUser
-          ? 'Хмарна синхронізація Firebase активна · Усі слова, нотатки й прогрес зберігаються у твоєму акаунті.'
+        messageUk: APP_CONFIG.firebaseEnabled
+          ? auth.currentUser
+            ? 'Хмарна синхронізація Firebase активна · Усі слова, нотатки й прогрес зберігаються у твоєму акаунті.'
+            : 'Однокористувацька хмара Firebase активна · Усі слова, видалення, фідбеки й прогрес зберігаються автоматично без створення акаунта.'
           : 'Автономний режим активний · Усі дані зберігаються локально на цьому пристрої.',
         harderExercises: true,
       },

@@ -10,6 +10,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { APP_CONFIG } from '../config/appConfig.ts';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 import type { LocalStoreState } from './localStore.ts';
 import type { TutorFeedbackItem, WordItem } from '../types/app.ts';
@@ -17,6 +18,44 @@ import { buildWordShards, dedupeWords, mergeWordShards } from './wordShards.ts';
 import { stripToTermKey, wordDuplicateKey } from './wordEntryParser.ts';
 
 const WORD_GROUPS = 'wordGroups';
+export const OWNER_PRIMARY_UID = 'owner_primary';
+
+export interface CloudOwnerIdentity {
+  uid: string;
+  email?: string | null;
+  displayName?: string | null;
+}
+
+export function getActiveCloudOwner(explicitUser?: User | null): CloudOwnerIdentity | null {
+  if (!APP_CONFIG.firebaseEnabled) return null;
+  const user = explicitUser ?? auth.currentUser;
+  if (user) {
+    return {
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+    };
+  }
+  return {
+    uid: OWNER_PRIMARY_UID,
+    email: APP_CONFIG.owner.email,
+    displayName: 'Власник',
+  };
+}
+
+function formatCloudSyncErrorUk(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (
+    raw.includes('permission-denied') ||
+    raw.includes('Missing or insufficient permissions')
+  ) {
+    return 'Немає доступу до Firestore (permission-denied). Відкрий Firebase Console → Firestore Database → Rules і опублікуй правила для users/owner_primary.';
+  }
+  if (raw.includes('unavailable') || raw.includes('offline')) {
+    return 'Немає зв’язку з сервером Firestore. Перевір інтернет — зміни збережено локально й відправляться автоматично.';
+  }
+  return raw;
+}
 
 /** docId групи → JSON її слів, як воно зараз у хмарі (щоб писати лише змінені групи). */
 let groupCache: Map<string, string> | null = null;
@@ -43,11 +82,11 @@ function notifyCloudSyncListeners(error: string | null, syncing: boolean) {
   }
 }
 
-async function readWordGroups(user: User): Promise<WordItem[][]> {
-  const path = `users/${user.uid}/${WORD_GROUPS}`;
+async function readWordGroups(ownerUid: string): Promise<WordItem[][]> {
+  const path = `users/${ownerUid}/${WORD_GROUPS}`;
   let snap;
   try {
-    snap = await getDocs(collection(db, 'users', user.uid, WORD_GROUPS));
+    snap = await getDocs(collection(db, 'users', ownerUid, WORD_GROUPS));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -62,8 +101,8 @@ async function readWordGroups(user: User): Promise<WordItem[][]> {
   return lists;
 }
 
-async function writeWordGroups(user: User, words: WordItem[]): Promise<void> {
-  if (!groupCache) await readWordGroups(user);
+async function writeWordGroups(ownerUid: string, words: WordItem[]): Promise<void> {
+  if (!groupCache) await readWordGroups(ownerUid);
   const cache = groupCache!;
   const shards = buildWordShards(words);
 
@@ -80,10 +119,10 @@ async function writeWordGroups(user: User, words: WordItem[]): Promise<void> {
     const slice = ops.slice(i, i + 400);
     const batch = writeBatch(db);
     for (const op of slice) {
-      const ref = doc(db, 'users', user.uid, WORD_GROUPS, op.id);
+      const ref = doc(db, 'users', ownerUid, WORD_GROUPS, op.id);
       if (op.list) {
         batch.set(ref, {
-          uid: user.uid,
+          uid: ownerUid,
           count: op.list.length,
           words: stripUndefined(op.list),
           updatedAt: serverTimestamp(),
@@ -95,7 +134,7 @@ async function writeWordGroups(user: User, words: WordItem[]): Promise<void> {
     try {
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/${WORD_GROUPS}`);
+      handleFirestoreError(error, OperationType.WRITE, `users/${ownerUid}/${WORD_GROUPS}`);
     }
     for (const op of slice) {
       if (op.json !== undefined) cache.set(op.id, op.json);
@@ -120,11 +159,11 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
-export async function ensureUserProfileDoc(user: User): Promise<void> {
+export async function ensureUserProfileDoc(user: CloudOwnerIdentity): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const email = (user.email || '').slice(0, 320);
-  const displayName = (user.displayName || user.email || 'Користувач').slice(0, 120);
+  const displayName = (user.displayName || user.email || 'Власник').slice(0, 120);
 
   let snap;
   try {
@@ -237,7 +276,7 @@ function mergeFeedbackLists(
 }
 
 export async function loadCloudAppState(
-  user: User,
+  user: CloudOwnerIdentity,
   localState: LocalStoreState
 ): Promise<LocalStoreState> {
   notifyCloudSyncListeners(null, true);
@@ -258,7 +297,7 @@ export async function loadCloudAppState(
       }
     }
 
-    const groupLists = await readWordGroups(user);
+    const groupLists = await readWordGroups(user.uid);
 
     if (snap && snap.exists()) {
       const docData = snap.data() as { state?: LocalStoreState; wordsSharded?: boolean };
@@ -338,9 +377,9 @@ export async function loadCloudAppState(
     notifyCloudSyncListeners(null, false);
     return initialForUser;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatCloudSyncErrorUk(err);
     notifyCloudSyncListeners(msg, false);
-    throw err;
+    throw new Error(msg);
   }
 }
 
@@ -348,16 +387,16 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingState: LocalStoreState | null = null;
 let writeChain: Promise<void> = Promise.resolve();
 
-function runWrite(user: User, state: LocalStoreState): Promise<void> {
+function runWrite(user: CloudOwnerIdentity, state: LocalStoreState): Promise<void> {
   const next = writeChain.then(async () => {
     notifyCloudSyncListeners(null, true);
     try {
       await writeCloudAppState(user, state);
       notifyCloudSyncListeners(null, false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatCloudSyncErrorUk(err);
       notifyCloudSyncListeners(msg, false);
-      throw err;
+      throw new Error(msg);
     }
   });
   writeChain = next.catch(() => undefined);
@@ -365,8 +404,8 @@ function runWrite(user: User, state: LocalStoreState): Promise<void> {
 }
 
 export function queueCloudAppStateSave(state: LocalStoreState, immediate = false) {
-  const user = auth.currentUser;
-  if (!user) return;
+  const owner = getActiveCloudOwner();
+  if (!owner) return;
 
   pendingState = state;
   if (syncTimer) {
@@ -377,7 +416,7 @@ export function queueCloudAppStateSave(state: LocalStoreState, immediate = false
   if (immediate) {
     const snapshot = pendingState;
     pendingState = null;
-    void runWrite(user, snapshot).catch((err) => {
+    void runWrite(owner, snapshot).catch((err) => {
       pendingState = snapshot;
       console.error('Immediate cloud sync failed:', err);
     });
@@ -388,19 +427,20 @@ export function queueCloudAppStateSave(state: LocalStoreState, immediate = false
     syncTimer = null;
     const snapshot = pendingState;
     pendingState = null;
-    if (!snapshot || !auth.currentUser) return;
-    void runWrite(auth.currentUser, snapshot).catch((err) => {
+    const activeOwner = getActiveCloudOwner();
+    if (!snapshot || !activeOwner) return;
+    void runWrite(activeOwner, snapshot).catch((err) => {
       pendingState = snapshot;
       console.error('Cloud sync failed:', err);
     });
   }, 450);
 }
 
-async function writeCloudAppState(user: User, state: LocalStoreState): Promise<void> {
+async function writeCloudAppState(user: CloudOwnerIdentity, state: LocalStoreState): Promise<void> {
   const path = `users/${user.uid}/appState/main`;
   const stateRef = doc(db, 'users', user.uid, 'appState', 'main');
 
-  await writeWordGroups(user, dedupeWords(state.words || []));
+  await writeWordGroups(user.uid, dedupeWords(state.words || []));
 
   const cleanState = stripUndefined({
     ...state,
@@ -439,8 +479,8 @@ async function writeCloudAppState(user: User, state: LocalStoreState): Promise<v
 }
 
 export async function flushCloudAppStateSave(): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !pendingState) return;
+  const owner = getActiveCloudOwner();
+  if (!owner || !pendingState) return;
   if (syncTimer) {
     clearTimeout(syncTimer);
     syncTimer = null;
@@ -448,7 +488,7 @@ export async function flushCloudAppStateSave(): Promise<void> {
   const snapshot = pendingState;
   pendingState = null;
   try {
-    await runWrite(user, snapshot);
+    await runWrite(owner, snapshot);
   } catch (err) {
     pendingState = snapshot;
     console.error('Cloud flush failed:', err);
