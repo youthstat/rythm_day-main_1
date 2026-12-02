@@ -84,11 +84,7 @@ function getAcceptedVariants(target: string, direction: 'EN_TO_UA' | 'UA_TO_EN')
   return Array.from(variants);
 }
 
-function checkFoldAnswer(
-  userAnswer: string,
-  word: WordItem,
-  fold: number
-): boolean {
+function checkFoldAnswer(userAnswer: string, word: WordItem, fold: number): boolean {
   const cleanedUser = normalizeText(userAnswer);
   if (!cleanedUser) return false;
   const isOddFold = fold % 2 === 1;
@@ -153,7 +149,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
           id: -(100 + idx),
           en: sample.en,
           uk: sample.uk,
-          whereFound: 'Стартовий сет «Папір-гармошка»',
+          whereFound: 'Starter set (Paper Accordion)',
           ipa: sample.ipa,
           audioUrl: null,
           partOfSpeech: sample.partOfSpeech,
@@ -162,13 +158,13 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
           antonymsJson: [],
           similarMistakesJson: [],
           zipfScore: null,
-          frequencyLabel: 'Часто',
+          frequencyLabel: 'Frequent',
           isNgsl: false,
-          spokenUsage: 'часто',
+          spokenUsage: 'often',
           isAiEstimated: false,
           isIpaAiGenerated: false,
           needsReview: false,
-          register: 'нейтральне',
+          register: 'neutral',
           dataSource: 'curated_seed',
           status: 'нове',
           correctDaysJson: [],
@@ -194,7 +190,6 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
       return shuffleArray(pool).slice(0, SET_SIZE);
     }
 
-    // Default: least_repeated (prioritize 0 repetitions, then lowest reps)
     const candidate = baseWordPool.filter((w) => !excludeIds.has(w.id));
     const pool = candidate.length >= SET_SIZE ? candidate : baseWordPool;
     const sorted = [...pool].sort((a, b) => {
@@ -340,62 +335,58 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
     [wordDiagnostics]
   );
 
-  // ==========================================
   // PHASE 1: SETUP
-  // ==========================================
   if (phase === 'SETUP') {
     const sourceOptions: Array<{ id: PoolSource; title: string; subtitle: string }> = [
       {
         id: 'least_repeated',
-        title: 'Найменш повторювані зі словника (12 слів)',
-        subtitle: 'Спершу бере слова з 0 повторень для максимальної користі.',
+        title: 'Least repeated (12 words)',
+        subtitle: 'Prioritizes 0-rep words first for maximum retention.',
       },
       {
         id: 'current_filter',
-        title: `Із поточного фільтра тренування (${Math.min(SET_SIZE, practiceWords.length)} слів)`,
-        subtitle: 'Використовує обрану вище категорію та рівень знань.',
+        title: `Current filter (${Math.min(SET_SIZE, practiceWords.length)} words)`,
+        subtitle: 'Uses the selected category and knowledge filter above.',
       },
       {
         id: 'starter_12',
-        title: 'Стартовий сет із прикладу (12 слів)',
+        title: 'Starter sample (12 words)',
         subtitle: 'a loophole, deceit, cunning, concealed, discarded, hospitality…',
       },
       {
         id: 'random',
-        title: 'Випадкові 12 слів зі словника',
-        subtitle: 'Несподіваний мікс для перевірки міцності пам’яті.',
+        title: 'Random 12 words',
+        subtitle: 'Unexpected mix to test true active recall.',
       },
     ];
 
     return (
-      <div className="mx-auto max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-7 space-y-6">
-        <div className="space-y-2">
+      <div className="mx-auto max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+        <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-50 tracking-tight">
-              Папір-гармошка
+            <h2 className="text-base sm:text-lg font-bold text-slate-50 tracking-tight">
+              Paper Accordion
             </h2>
             <span className="text-xs font-medium text-emerald-400 tabular-nums">
-              12 слів · 6 згортань · EN⇄UA
+              12 words · 6 folds · EN⇄UA
             </span>
           </div>
-          <p className="text-sm text-slate-300 leading-relaxed">
-            Метод активного пригадування з приховуванням попередніх відповідей. Після кожного
-            циклу аркуш «згортається»: попередній стовпчик зникає без підказок, а напрямок
-            перекладу змінюється на протилежний.
+          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+            Active recall with hidden previous columns. After each cycle the sheet folds over, hiding your previous answers and flipping the translation direction.
           </p>
         </div>
 
-        {/* How 6 cycles alternate */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+        {/* 6 Cycles */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
           {Array.from({ length: TOTAL_FOLDS }, (_, i) => {
             const fold = i + 1;
             const odd = fold % 2 === 1;
             return (
               <div
                 key={fold}
-                className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-center"
+                className="rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-2 text-center"
               >
-                <p className="text-[11px] text-slate-400 tabular-nums">Цикл {fold}</p>
+                <p className="text-xs text-slate-400 tabular-nums">Fold {fold}</p>
                 <p className={`mt-0.5 text-xs font-semibold ${odd ? 'text-emerald-400' : 'text-sky-400'}`}>
                   {odd ? 'EN → UA' : 'UA → EN'}
                 </p>
@@ -405,72 +396,69 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
         </div>
 
         {/* Pool selector */}
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Обери набір слів для сету
+            Select word set
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {sourceOptions.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setPoolSource(opt.id)}
-                className={`rounded-xl border p-3.5 text-left transition-colors ${
+                className={`rounded-xl border p-3 text-left transition-colors ${
                   poolSource === opt.id
                     ? 'border-emerald-500/80 bg-emerald-950/30 text-slate-50'
                     : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-700'
                 }`}
               >
-                <p className="text-sm font-semibold">{opt.title}</p>
-                <p className="mt-1 text-xs text-slate-400">{opt.subtitle}</p>
+                <p className="text-xs sm:text-sm font-semibold">{opt.title}</p>
+                <p className="mt-0.5 text-xs text-slate-400">{opt.subtitle}</p>
               </button>
             ))}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
           <p className="text-xs text-slate-400">
-            Наприкінці ти побачиш розгорнутий лист із результатами: ✅ запам’яталось · 🟡 частково · ❌ не запам’яталось
+            End summary: Memorized · Partial · Missed
           </p>
           <button
             type="button"
             onClick={() => startNewGame()}
             disabled={baseWordPool.length === 0 && poolSource !== 'starter_12'}
-            className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-6 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-50"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-50"
           >
             <Play className="h-4 w-4" />
-            Почати гру (6 згортань)
+            Start Game (6 folds)
           </button>
         </div>
       </div>
     );
   }
 
-  // ==========================================
   // PHASE 2 & 3: PLAYING / FOLDING
-  // ==========================================
   if (phase === 'PLAYING' || phase === 'FOLDING') {
     const isFolding = phase === 'FOLDING';
 
     return (
-      <div className="mx-auto max-w-3xl space-y-4">
-        {/* Top Fold Status Card */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="mx-auto max-w-3xl space-y-3">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 tabular-nums">
-                Згортання {currentFold} з {TOTAL_FOLDS} · Заповнено {filledCount} / {setWords.length}
+                Fold {currentFold} of {TOTAL_FOLDS} · Filled {filledCount}/{setWords.length}
               </p>
-              <h2 className="mt-1 text-lg sm:text-xl font-bold text-slate-50">
+              <h2 className="mt-0.5 text-base sm:text-lg font-bold text-slate-50">
                 {isEnToUa
-                  ? 'Бачиш англійське — напиши переклад українською'
-                  : 'Бачиш українське — відтвори слово англійською'}
+                  ? 'See English → Write Ukrainian'
+                  : 'See Ukrainian → Recall English'}
               </h2>
             </div>
 
             <div className="flex items-center gap-2">
               <span
-                className={`rounded-lg border px-3 py-1.5 text-xs font-bold tracking-wide ${
+                className={`rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide ${
                   isEnToUa
                     ? 'border-emerald-700/70 bg-emerald-950/40 text-emerald-300'
                     : 'border-sky-700/70 bg-sky-950/40 text-sky-300'
@@ -481,16 +469,15 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
               <button
                 type="button"
                 onClick={() => setPhase('SETUP')}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-800"
               >
                 <Shuffle className="h-3.5 w-3.5" />
-                Змінити сет
+                Change set
               </button>
             </div>
           </div>
 
-          {/* 6-panel Paper Accordion Visual Strip */}
-          <div className="grid grid-cols-6 gap-1.5" aria-label="Секції паперу-гармошки">
+          <div className="grid grid-cols-6 gap-1.5" aria-label="Accordion paper panels">
             {Array.from({ length: TOTAL_FOLDS }, (_, i) => {
               const fold = i + 1;
               const isPast = fold < currentFold;
@@ -499,7 +486,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
               return (
                 <div
                   key={fold}
-                  className={`rounded-lg border px-2 py-2 text-center transition-colors ${
+                  className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors ${
                     isActive
                       ? 'border-emerald-500/80 bg-emerald-950/40 text-emerald-200'
                       : isPast
@@ -511,17 +498,16 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                     {isPast && <EyeOff className="h-3 w-3 shrink-0 text-slate-500" />}
                     <span>#{fold}</span>
                   </div>
-                  <p className="mt-0.5 text-[10px] opacity-80">{isPast ? 'Згорнуто' : dir}</p>
+                  <p className="mt-0.5 text-[10px] opacity-80">{isPast ? 'Folded' : dir}</p>
                 </div>
               );
             })}
           </div>
         </div>
 
-        {/* Active Fold Rows with 3D Paper Fold Transition */}
         <div
           key={`fold-sheet-${currentFold}`}
-          className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-2.5 [perspective:1000px]"
+          className="rounded-2xl border border-slate-800 bg-slate-900 p-3.5 sm:p-4 space-y-2 [perspective:1000px]"
         >
           {setWords.map((word, idx) => {
             const key = wordKey(word, idx);
@@ -536,10 +522,10 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                   transform: isFolding ? 'rotateX(90deg)' : 'rotateX(0deg)',
                   opacity: isFolding ? 0 : 1,
                 }}
-                className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 sm:gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 sm:px-3.5 sm:py-2.5 transition-[transform,opacity] duration-300 ease-in origin-top"
+                className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 sm:px-3 sm:py-2.5 transition-[transform,opacity] duration-300 ease-in origin-top"
               >
                 <div className="sm:col-span-6 flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-baseline gap-2.5 min-w-0">
+                  <div className="flex items-baseline gap-2 min-w-0">
                     <span className="text-xs font-semibold text-slate-500 tabular-nums w-5 shrink-0">
                       {idx + 1}.
                     </span>
@@ -548,7 +534,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                         {promptText}
                       </p>
                       {isEnToUa && word.partOfSpeech && (
-                        <p className="text-[11px] text-slate-500">{word.partOfSpeech}</p>
+                        <p className="text-xs text-slate-400">{word.partOfSpeech}</p>
                       )}
                     </div>
                   </div>
@@ -556,7 +542,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                     <button
                       type="button"
                       onClick={() => speakEnglishWord(word.en, accent, word.audioUrl)}
-                      aria-label={`Озвучити ${word.en}`}
+                      aria-label={`Speak ${word.en}`}
                       className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-400 shrink-0"
                     >
                       <Volume2 className="h-4 w-4" />
@@ -589,30 +575,28 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                         }
                       }
                     }}
-                    placeholder={
-                      isEnToUa ? 'Відповідь українською…' : 'Відповідь англійською…'
-                    }
-                    className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                    placeholder={isEnToUa ? 'Ukrainian translation…' : 'English word…'}
+                    className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
             );
           })}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800">
             <p className="text-xs text-slate-400">
-              Підказки сховані. Enter переводить курсор до наступного рядка.
+              Hints hidden. Press Enter to jump to the next row.
             </p>
             <button
               type="button"
               onClick={handleFoldAndProceed}
               disabled={isFolding}
-              className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-emerald-600 disabled:opacity-60"
             >
               <FoldVertical className="h-4 w-4" />
               {currentFold < TOTAL_FOLDS
-                ? `Згорнути і перейти далі (${currentFold}/${TOTAL_FOLDS})`
-                : 'Згорнути та перевірити результати'}
+                ? `Fold & Next (${currentFold}/${TOTAL_FOLDS})`
+                : 'Unfold & Check Results'}
             </button>
           </div>
         </div>
@@ -620,74 +604,69 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
     );
   }
 
-  // ==========================================
-  // PHASE 4: RESULTS (UNFOLDED SHEET)
-  // ==========================================
+  // PHASE 4: RESULTS
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      {/* Summary Card */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="mx-auto max-w-4xl space-y-4">
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              Аркуш розгорнуто · Підсумок 6 циклів
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+              Sheet unfolded · 6-fold summary
             </p>
-            <h2 className="mt-1 text-xl sm:text-2xl font-bold text-slate-50">
-              Твоя точність пригадування: {summaryStats.accuracy}%
+            <h2 className="mt-0.5 text-lg sm:text-xl font-bold text-slate-50">
+              Recall accuracy: {summaryStats.accuracy}%
             </h2>
             {savingResults && (
-              <p className="mt-1 text-xs text-slate-400">Оновлюю лічильник повторень у словнику…</p>
+              <p className="mt-0.5 text-[11px] text-slate-400">Updating repetition counts…</p>
             )}
           </div>
 
           <button
             type="button"
             onClick={() => setExpandAllDetails((v) => !v)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800"
           >
             {expandAllDetails ? (
               <>
-                <ChevronUp className="h-4 w-4" />
-                Згорнути деталі циклів
+                <ChevronUp className="h-3.5 w-3.5" />
+                Collapse folds
               </>
             ) : (
               <>
-                <ChevronDown className="h-4 w-4" />
-                Розгорнути всі 6 циклів
+                <ChevronDown className="h-3.5 w-3.5" />
+                Expand all 6 folds
               </>
             )}
           </button>
         </div>
 
-        {/* 3 Diagnostic KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
-          <div className="rounded-xl border border-emerald-800/60 bg-emerald-950/25 p-3.5">
-            <p className="text-xs font-semibold text-emerald-300">✅ Запам’яталось</p>
-            <p className="mt-1 text-2xl font-bold text-slate-50">{summaryStats.memorized}</p>
-            <p className="text-[11px] text-slate-400">6/6 правильних в обох напрямках</p>
+        <div className="grid grid-cols-3 gap-2 tabular-nums">
+          <div className="rounded-xl border border-emerald-800/60 bg-emerald-950/25 p-3">
+            <p className="text-xs font-semibold text-emerald-300">Memorized</p>
+            <p className="mt-0.5 text-xl font-bold text-slate-50">{summaryStats.memorized}</p>
+            <p className="text-[11px] text-slate-400">6/6 both ways</p>
           </div>
-          <div className="rounded-xl border border-amber-800/60 bg-amber-950/25 p-3.5">
-            <p className="text-xs font-semibold text-amber-300">🟡 Частково</p>
-            <p className="mt-1 text-2xl font-bold text-slate-50">{summaryStats.partial}</p>
-            <p className="text-[11px] text-slate-400">Згадала в частині циклів або в одному боці</p>
+          <div className="rounded-xl border border-amber-800/60 bg-amber-950/25 p-3">
+            <p className="text-xs font-semibold text-amber-300">Partial</p>
+            <p className="mt-0.5 text-xl font-bold text-slate-50">{summaryStats.partial}</p>
+            <p className="text-[11px] text-slate-400">Some folds recalled</p>
           </div>
-          <div className="rounded-xl border border-rose-800/60 bg-rose-950/25 p-3.5">
-            <p className="text-xs font-semibold text-rose-300">❌ Не запам’яталось</p>
-            <p className="mt-1 text-2xl font-bold text-slate-50">{summaryStats.missed}</p>
-            <p className="text-[11px] text-slate-400">Потребує повторного прогону</p>
+          <div className="rounded-xl border border-rose-800/60 bg-rose-950/25 p-3">
+            <p className="text-xs font-semibold text-rose-300">Missed</p>
+            <p className="mt-0.5 text-xl font-bold text-slate-50">{summaryStats.missed}</p>
+            <p className="text-[11px] text-slate-400">Needs retry</p>
           </div>
         </div>
 
-        {/* Action buttons */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
           {problemWords.length > 0 && (
             <button
               type="button"
               onClick={() => startNewGame(problemWords)}
-              className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-amber-500"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-500"
             >
-              <RefreshCw className="h-4 w-4" />
-              Повторити проблемні ({problemWords.length})
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry missed ({problemWords.length})
             </button>
           )}
           <button
@@ -697,40 +676,39 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
               const nextSet = buildSetFromSource(poolSource, usedIds);
               startNewGame(nextSet);
             }}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600"
+            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600"
           >
-            <Sparkles className="h-4 w-4" />
-            Наступні 12 слів
+            <Sparkles className="h-3.5 w-3.5" />
+            Next 12 words
           </button>
           <button
             type="button"
             onClick={() => startNewGame(setWords)}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-700 px-4 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-800"
+            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
           >
-            <RotateCcw className="h-4 w-4" />
-            Ще раз із цим сетом
+            <RotateCcw className="h-3.5 w-3.5" />
+            Repeat set
           </button>
           <button
             type="button"
             onClick={() => setPhase('SETUP')}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-800 px-4 text-xs sm:text-sm font-medium text-slate-400 hover:text-slate-200"
+            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-800 px-3.5 text-xs font-medium text-slate-400 hover:text-slate-200"
           >
-            <Layers className="h-4 w-4" />
-            Налаштування
+            <Layers className="h-3.5 w-3.5" />
+            Setup
           </button>
         </div>
       </div>
 
-      {/* Per-word Unfolded Diagnostics */}
-      <div className="space-y-2.5">
+      <div className="space-y-2">
         {wordDiagnostics.map((item, idx) => {
           const isExpanded = expandAllDetails || Boolean(expandedWordKeys[item.key]);
           const statusLabel =
             item.category === 'memorized'
-              ? '✅ Запам’яталось'
+              ? 'Memorized'
               : item.category === 'partial'
-                ? '🟡 Частково'
-                : '❌ Не запам’яталось';
+                ? 'Partial'
+                : 'Missed';
           const statusStyle =
             item.category === 'memorized'
               ? 'border-emerald-800/60 text-emerald-300 bg-emerald-950/30'
@@ -741,42 +719,38 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
           return (
             <div
               key={item.key}
-              className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3"
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-3.5 space-y-2.5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
                   <span className="mt-0.5 text-xs font-semibold text-slate-500 tabular-nums">
                     {idx + 1}.
                   </span>
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-bold text-slate-50">{item.word.en}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm sm:text-base font-bold text-slate-50">{item.word.en}</span>
                       <span className="text-slate-500">—</span>
-                      <span className="text-sm sm:text-base font-medium text-emerald-300">
-                        {item.word.uk}
-                      </span>
+                      <span className="text-xs sm:text-sm font-medium text-emerald-300">{item.word.uk}</span>
                       <button
                         type="button"
                         onClick={() =>
                           speakEnglishWord(item.word.en, accent, item.word.audioUrl)
                         }
-                        aria-label={`Озвучити ${item.word.en}`}
+                        aria-label={`Speak ${item.word.en}`}
                         className="inline-flex items-center justify-center rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
                       >
-                        <Volume2 className="h-3.5 w-3.5" />
+                        <Volume2 className="h-4 w-4" />
                       </button>
                     </div>
-                    <p className="mt-1 text-xs text-slate-400 tabular-nums">
-                      EN→UA: {item.enToUaCorrect}/3 · UA→EN: {item.uaToEnCorrect}/3 · Усього:{' '}
+                    <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                      EN→UA: {item.enToUaCorrect}/3 · UA→EN: {item.uaToEnCorrect}/3 · Total:{' '}
                       {item.totalCorrect}/6
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${statusStyle}`}
-                  >
+                <div className="flex items-center gap-1.5">
+                  <span className={`rounded-lg border px-2.5 py-0.5 text-xs font-semibold ${statusStyle}`}>
                     {statusLabel}
                   </span>
                   <button
@@ -784,38 +758,33 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                     onClick={() =>
                       setExpandedWordKeys((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
                     }
-                    aria-label="Показати відповіді по циклах"
-                    className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    aria-label="Toggle fold details"
+                    className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                   >
-                    {isExpanded ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
-                    )}
+                    {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                   </button>
                 </div>
               </div>
 
-              {/* 6-cycle Answer Grid */}
               {isExpanded && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-slate-800">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 pt-2 border-t border-slate-800">
                   {item.foldChecks.map((check) => (
                     <div
                       key={check.fold}
-                      className={`rounded-xl border p-2.5 text-xs ${
+                      className={`rounded-xl border p-2 text-[11px] ${
                         check.ok
                           ? 'border-emerald-800/60 bg-emerald-950/20'
                           : 'border-rose-800/50 bg-rose-950/20'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 tabular-nums">
                         <span>
                           #{check.fold} {check.direction}
                         </span>
                         {check.ok ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" />
                         ) : (
-                          <XCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                          <XCircle className="h-3 w-3 text-rose-400 shrink-0" />
                         )}
                       </div>
                       <p
@@ -823,7 +792,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                           check.ok ? 'text-emerald-200' : 'text-rose-200'
                         }`}
                       >
-                        {check.userAnswer.trim() ? check.userAnswer : '— (порожньо)'}
+                        {check.userAnswer.trim() ? check.userAnswer : '— (empty)'}
                       </p>
                     </div>
                   ))}

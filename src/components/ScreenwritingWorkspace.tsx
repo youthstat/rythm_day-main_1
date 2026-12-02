@@ -14,16 +14,17 @@ import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
 import screenwritingDeskImg from '../assets/images/screenwriting_desk_scene_1796024926844.jpg';
 import {
   ArrowLeft,
-  BookOpen,
   CalendarDays,
   Check,
   CheckCircle2,
+  Circle,
   ClipboardList,
   Edit3,
   Feather,
   FileText,
   Film,
   Lightbulb,
+  Minus,
   PenLine,
   Plus,
   Sparkles,
@@ -53,37 +54,72 @@ interface ScreenwritingResponse {
 interface DailyBlocksResponse {
   today: string;
   current: ScreenwritingDayRecord;
-  previousDayPlan: { date: string; text: string } | null;
+  previousDayPlan: { date: string; text: string; plannedPages?: number } | null;
   history: ScreenwritingDayRecord[];
 }
 
-const IDEA_STATUSES = ['нова', 'в розробці', 'синопсис', 'у сценарії'];
+const QUESTION_EN: Record<string, { label: string; placeholder: string }> = {
+  goal: {
+    label: '1. What does the protagonist want (overall or in key scene)?',
+    placeholder: 'E.g. seeks recognition without losing control of the truth...',
+  },
+  obstacle: {
+    label: '2. What stands in the way (external obstacle & internal resistance)?',
+    placeholder: 'E.g. antagonist pressure or fear of revealing weakness...',
+  },
+  shift: {
+    label: '3. Where does the power balance shift or turn?',
+    placeholder: 'E.g. after which line or beat does control flip...',
+  },
+  subtext: {
+    label: '4. What works through subtext, props, or visual action?',
+    placeholder: 'E.g. pauses, objects in frame, contrast between words & action...',
+  },
+  technique: {
+    label: '5. Which craft technique am I stealing for my own toolkit?',
+    placeholder: 'E.g. delayed reveal, scene rhythm shift, setup & payoff...',
+  },
+  insights: {
+    label: '6. Core takeaways for my own script',
+    placeholder: 'Key lesson to apply directly to my next 5 pages...',
+  },
+};
+
+const IDEA_STATUSES = [
+  { value: 'нова', label: 'New' },
+  { value: 'в розробці', label: 'In Progress' },
+  { value: 'синопсис', label: 'Synopsis' },
+  { value: 'у сценарії', label: 'In Script' },
+];
 
 export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   dashboard,
   onBack,
   onRefresh,
 }) => {
-  const [activeTab, setActiveTab] = useState<'three_windows' | 'daily_analysis' | 'my_ideas'>('three_windows');
+  const [activeTab, setActiveTab] = useState<'my_work' | 'breakdown' | 'ideas'>('my_work');
   const [data, setData] = useState<ScreenwritingResponse | null>(null);
+  const [togglingDone, setTogglingDone] = useState(false);
 
-  // 3 Main Windows State (all fields optional)
+  // My Work Daily State
+  const [pagesWrittenToday, setPagesWrittenToday] = useState<number>(0);
+  const [plannedPagesTomorrow, setPlannedPagesTomorrow] = useState<number>(5);
+  const [yesterdayPlanStatus, setYesterdayPlanStatus] = useState<'pending' | 'partial' | 'done'>('pending');
+  const [sceneTurnNote, setSceneTurnNote] = useState('');
+  const [workedWell, setWorkedWell] = useState('');
+  const [didNotWork, setDidNotWork] = useState('');
   const [analysisText, setAnalysisText] = useState('');
-  const [resultText, setResultText] = useState('');
   const [nextDayPlanText, setNextDayPlanText] = useState('');
-  const [previousDayPlan, setPreviousDayPlan] = useState<{ date: string; text: string } | null>(null);
+  const [previousDayPlan, setPreviousDayPlan] = useState<{
+    date: string;
+    text: string;
+    plannedPages?: number;
+  } | null>(null);
   const [dailyHistory, setDailyHistory] = useState<ScreenwritingDayRecord[]>([]);
-  const [savingWindows, setSavingWindows] = useState(false);
-  const [windowsFeedback, setWindowsFeedback] = useState<string | null>(null);
+  const [savingWork, setSavingWork] = useState(false);
+  const [workFeedback, setWorkFeedback] = useState<string | null>(null);
 
-  // Daily Checklist (Read, Analyze, Write >= 5 pages)
-  const [analyzedAndRead, setAnalyzedAndRead] = useState(false);
-  const [didWriteToday, setDidWriteToday] = useState(false);
-  const [pagesWritten, setPagesWritten] = useState<number>(5);
-  const [checklistSaving, setChecklistSaving] = useState(false);
-  const [checklistFeedback, setChecklistFeedback] = useState<string | null>(null);
-
-  // Film Analysis Form (user writes any film title & answers identical universal questions)
+  // Film Breakdown Form
   const [filmTitle, setFilmTitle] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [keyTakeaway, setKeyTakeaway] = useState('');
@@ -94,7 +130,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   const [watchingFilm, setWatchingFilm] = useState<string | null>(null);
   const [showWatchedList, setShowWatchedList] = useState(false);
 
-  // Story Ideas ("Мої ідеї") CRUD
+  // Story Ideas CRUD
   const [ideaTitle, setIdeaTitle] = useState('');
   const [ideaShortPlot, setIdeaShortPlot] = useState('');
   const [ideaGenre, setIdeaGenre] = useState('');
@@ -114,13 +150,13 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
       apiFetch<DailyBlocksResponse>('/api/screenwriting/daily-blocks'),
     ]);
     setData(res);
-    if (res.todayChecklist) {
-      setAnalyzedAndRead(res.todayChecklist.analyzedAndRead);
-      setDidWriteToday(res.todayChecklist.didWriteToday);
-      setPagesWritten(res.todayChecklist.pagesWritten || 5);
-    }
+    setPagesWrittenToday(blocks.current?.pagesWritten ?? res.todayChecklist?.pagesWritten ?? 0);
+    setPlannedPagesTomorrow(blocks.current?.plannedPages ?? 5);
+    setYesterdayPlanStatus(blocks.current?.yesterdayPlanStatus || 'pending');
+    setSceneTurnNote(blocks.current?.sceneTurnNote || blocks.current?.result || '');
+    setWorkedWell(blocks.current?.workedWell || '');
+    setDidNotWork(blocks.current?.didNotWork || '');
     setAnalysisText(blocks.current?.analysis || '');
-    setResultText(blocks.current?.result || '');
     setNextDayPlanText(blocks.current?.nextDayPlan || '');
     setPreviousDayPlan(blocks.previousDayPlan || null);
     setDailyHistory(blocks.history || []);
@@ -130,73 +166,90 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
     void loadData();
   }, []);
 
-  const handleSaveThreeWindows = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setSavingWindows(true);
-    setWindowsFeedback(null);
+  const doneToday = dashboard.todayPlan.scriptDone;
+
+  const handleToggleDone = async () => {
+    setTogglingDone(true);
+    try {
+      await apiFetch('/api/track/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ track: 'screenwriting', done: !doneToday }),
+      });
+      await loadData();
+      onRefresh();
+    } finally {
+      setTogglingDone(false);
+    }
+  };
+
+  const handleUpdateYesterdayPlanStatus = async (status: 'pending' | 'partial' | 'done') => {
+    setYesterdayPlanStatus(status);
     try {
       await apiFetch('/api/screenwriting/daily-blocks', {
         method: 'POST',
         body: JSON.stringify({
           date: dashboard.today,
-          analysis: analysisText,
-          result: resultText,
-          nextDayPlan: nextDayPlanText,
+          yesterdayPlanStatus: status,
         }),
       });
-      setWindowsFeedback('Записи збережено ✓ План на наступний день автоматично з’явиться завтра.');
+      setWorkFeedback(
+        status === 'done'
+          ? 'Yesterday’s plan marked Done.'
+          : status === 'partial'
+            ? 'Yesterday’s plan marked Partial.'
+            : 'Yesterday’s plan marked To Do.'
+      );
       await loadData();
       onRefresh();
     } catch (err: unknown) {
-      setWindowsFeedback(err instanceof Error ? err.message : 'Помилка збереження');
+      setWorkFeedback(err instanceof Error ? err.message : 'Failed to update status');
+    }
+  };
+
+  const handleSaveWork = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingWork(true);
+    setWorkFeedback(null);
+    try {
+      await apiFetch('/api/screenwriting/daily-blocks', {
+        method: 'POST',
+        body: JSON.stringify({
+          date: dashboard.today,
+          pagesWritten: pagesWrittenToday,
+          plannedPages: plannedPagesTomorrow,
+          yesterdayPlanStatus,
+          sceneTurnNote,
+          workedWell,
+          didNotWork,
+          analysis: analysisText,
+          result: sceneTurnNote,
+          nextDayPlan: nextDayPlanText,
+        }),
+      });
+      setWorkFeedback('Saved. Tomorrow’s plan is queued for your next session.');
+      await loadData();
+      onRefresh();
+    } catch (err: unknown) {
+      setWorkFeedback(err instanceof Error ? err.message : 'Save error');
     } finally {
-      setSavingWindows(false);
+      setSavingWork(false);
     }
   };
 
   if (!data) {
     return (
-      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
-        Завантаження простору сценаристики...
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-xs text-slate-400">
+        Loading screenwriting workspace...
       </div>
     );
   }
-
-  const handleSaveDailyChecklist = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setChecklistSaving(true);
-    setChecklistFeedback(null);
-    try {
-      const done = analyzedAndRead && didWriteToday && Number(pagesWritten) >= 5;
-      await apiFetch('/api/screenwriting/daily-check', {
-        method: 'POST',
-        body: JSON.stringify({
-          analyzedAndRead,
-          didWriteToday,
-          pagesWritten: Number(pagesWritten) || 0,
-          done,
-        }),
-      });
-      setChecklistFeedback(
-        done
-          ? 'Чекліст збережено: прочитала, проаналізувала і написала 5+ сторінок — день зараховано!'
-          : 'Прогрес за сьогодні збережено. Для повного зарахування дня потрібно прочитати, проаналізувати й написати мінімум 5 сторінок.'
-      );
-      await loadData();
-      onRefresh();
-    } catch (err: unknown) {
-      setChecklistFeedback(err instanceof Error ? err.message : 'Помилка збереження чекліста');
-    } finally {
-      setChecklistSaving(false);
-    }
-  };
 
   const handleSaveAnalysis = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanFilm = filmTitle.trim();
     const hasAnyAnswer = Object.values(answers).some((v) => String(v || '').trim().length > 0);
     if (!cleanFilm || (!hasAnyAnswer && !keyTakeaway.trim())) {
-      setAnalysisFeedback('Вкажіть назву фільму та заповніть хоча б одну відповідь або інсайт.');
+      setAnalysisFeedback('Enter a film title and at least one answer or takeaway.');
       return;
     }
 
@@ -205,7 +258,8 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
     try {
       const observations = UNIVERSAL_SCREENPLAY_QUESTIONS.map((q) => {
         const val = (answers[q.key] || '').trim();
-        return val ? `${q.labelUk}\n${val}` : '';
+        const label = QUESTION_EN[q.key]?.label || q.labelUk;
+        return val ? `${label}\n${val}` : '';
       })
         .filter(Boolean)
         .join('\n\n');
@@ -218,8 +272,8 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
           answersJson: answers,
           observations,
           keyTakeaway: keyTakeaway.trim() || null,
-          pagesWritten: Number(pagesWritten) || 0,
-          didWriteToday,
+          pagesWritten: pagesWrittenToday,
+          didWriteToday: pagesWrittenToday > 0,
           analyzedAndRead: true,
         }),
       });
@@ -227,11 +281,11 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
       setFilmTitle('');
       setAnswers({});
       setKeyTakeaway('');
-      setAnalysisFeedback('Твій розбір і інсайти до фільму збережено!');
+      setAnalysisFeedback('Breakdown & takeaways saved.');
       await loadData();
       onRefresh();
     } catch (err: unknown) {
-      setAnalysisFeedback(err instanceof Error ? err.message : 'Помилка збереження розбору');
+      setAnalysisFeedback(err instanceof Error ? err.message : 'Save error');
     } finally {
       setSavingAnalysis(false);
     }
@@ -263,9 +317,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
           : prev
       );
       setFilmTitle(film.title);
-      setAnalysisFeedback(
-        `«${film.title}» позначено як переглянутий — додано новий фільм у список праворуч, а назву підставлено у форму розбору.`
-      );
+      setAnalysisFeedback(`Marked "${film.title}" watched & loaded into form.`);
     } finally {
       setWatchingFilm(null);
     }
@@ -274,7 +326,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
   const handleSaveIdea = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ideaTitle.trim() || !ideaShortPlot.trim()) {
-      setIdeaFeedback('Вкажи назву ідеї та короткий сюжет.');
+      setIdeaFeedback('Enter an idea title and logline.');
       return;
     }
     setSavingIdea(true);
@@ -291,7 +343,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
             status: ideaStatus,
           }),
         });
-        setIdeaFeedback('Ідею оновлено!');
+        setIdeaFeedback('Idea updated.');
       } else {
         await apiFetch('/api/story-ideas', {
           method: 'POST',
@@ -303,7 +355,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
             status: ideaStatus,
           }),
         });
-        setIdeaFeedback('Нову ідею додано до твого банку сюжетів!');
+        setIdeaFeedback('Idea added to your story bank.');
       }
       setEditingIdeaId(null);
       setIdeaTitle('');
@@ -313,7 +365,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
       setIdeaStatus('нова');
       await loadData();
     } catch (err: unknown) {
-      setIdeaFeedback(err instanceof Error ? err.message : 'Не вдалося зберегти ідею');
+      setIdeaFeedback(err instanceof Error ? err.message : 'Failed to save idea');
     } finally {
       setSavingIdea(false);
     }
@@ -349,214 +401,357 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
     await loadData();
   };
 
-  const pagesReady = Number(pagesWritten) >= 5;
+  const savedTodayRecord = dailyHistory.find((item) => item.date === dashboard.today);
 
   return (
-    <div className="space-y-5">
-      {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="space-y-4">
+      {/* Header: Title + Big Round Checkmark + Task(+) + Note */}
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           {onBack && (
             <button
+              type="button"
               onClick={onBack}
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800"
-              aria-label="Назад"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800 shrink-0"
+              aria-label="Back"
             >
-              <ArrowLeft className="h-5 w-5" />
+              <ArrowLeft className="h-4 w-4" />
             </button>
           )}
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">Сценаристика</h1>
-            <p className="text-xs text-slate-400">
-              Аналіз інших сценаріїв · Що фактично написав · Плани на наступний день
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-50 truncate">
+              Screenwriting
+            </h1>
+            <p className="text-xs text-slate-400 tabular-nums">
+              {doneToday ? 'Done' : 'Pending'} · {pagesWrittenToday}p today
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={() => setShowTaskModal(true)}
-            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 whitespace-nowrap shrink-0"
+            type="button"
+            onClick={handleToggleDone}
+            disabled={togglingDone}
+            aria-label={doneToday ? 'Completed' : 'Complete'}
+            title={doneToday ? 'Completed' : 'Complete'}
+            className={`h-10 w-10 inline-flex items-center justify-center rounded-full border transition-colors ${
+              doneToday
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-emerald-500 hover:text-emerald-400'
+            }`}
           >
-            <Plus className="h-4 w-4" />
-            Додати завдання
+            <Check className="h-5 w-5" />
           </button>
           <button
+            type="button"
+            onClick={() => setShowTaskModal(true)}
+            aria-label="Add Screenwriting Task"
+            title="Add Task"
+            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => setShowNoteModal(true)}
-            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+            aria-label="Add Screenwriting Note"
+            title="Add Note"
+            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
           >
             <FileText className="h-4 w-4" />
-            Нотатка
           </button>
         </div>
       </div>
 
-      {/* Mode Tabs at Top */}
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-800 bg-slate-900 p-1.5">
+      {/* 3 Tabs strictly in 1 row */}
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900 p-1.5">
         <button
-          onClick={() => setActiveTab('three_windows')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'three_windows'
+          type="button"
+          onClick={() => setActiveTab('my_work')}
+          className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'my_work'
               ? 'bg-emerald-700 text-white'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          <PenLine className="h-4 w-4" />
-          Щоденна робота (3 вікна)
+          <PenLine className="h-4 w-4 shrink-0" />
+          <span>My Work</span>
         </button>
+
         <button
-          onClick={() => setActiveTab('daily_analysis')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'daily_analysis'
+          type="button"
+          onClick={() => setActiveTab('breakdown')}
+          className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'breakdown'
               ? 'bg-emerald-700 text-white'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          <Film className="h-4 w-4" />
-          Розбір фільмів ({data.analysisNotes.length})
+          <Film className="h-4 w-4 shrink-0" />
+          <span className="tabular-nums">Breakdown ({data.analysisNotes.length})</span>
         </button>
+
         <button
-          onClick={() => setActiveTab('my_ideas')}
-          className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'my_ideas'
+          type="button"
+          onClick={() => setActiveTab('ideas')}
+          className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'ideas'
               ? 'bg-emerald-700 text-white'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          <Lightbulb className="h-4 w-4" />
-          Мої ідеї ({data.storyIdeas.length})
+          <Lightbulb className="h-4 w-4 shrink-0" />
+          <span className="tabular-nums">Ideas ({data.storyIdeas.length})</span>
         </button>
       </div>
 
-      {/* TAB 0: 3 WINDOWS + PREVIOUS-DAY PLAN CARRYOVER */}
-      {activeTab === 'three_windows' && (
-        <div className="space-y-5">
-          {/* Previous Day Plan Carryover Reminder */}
+      {/* TAB 1: MY WORK (Pages Written + Yesterday Plan Carryover + Focused Self-Analysis + Tomorrow Plan) */}
+      {activeTab === 'my_work' && (
+        <div className="space-y-4">
+          {/* Yesterday's Plan Carryover (auto-saves checkmarks) */}
           {previousDayPlan && (
-            <div className="rounded-2xl border border-amber-800/60 bg-amber-950/25 p-4 sm:p-5 space-y-2">
+            <div className="rounded-2xl border border-amber-800/60 bg-amber-950/25 p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
-                  <CalendarDays className="h-4 w-4" />
-                  План із попереднього дня ({previousDayPlan.date})
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-300 tabular-nums">
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  <span>Yesterday’s Plan ({previousDayPlan.date})</span>
+                  {previousDayPlan.plannedPages ? (
+                    <span className="text-amber-200/80">· Target: {previousDayPlan.plannedPages}p</span>
+                  ) : null}
                 </div>
-                <span className="text-[11px] text-amber-200/80">Автоматично перенесено</span>
+                <div className="flex items-center gap-1">
+                  {(['pending', 'partial', 'done'] as const).map((status) => (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => handleUpdateYesterdayPlanStatus(status)}
+                      className={`min-h-[28px] rounded-lg px-2.5 text-[11px] font-semibold transition-colors ${
+                        yesterdayPlanStatus === status
+                          ? status === 'done'
+                            ? 'bg-emerald-700 text-white'
+                            : status === 'partial'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-slate-700 text-white'
+                          : 'bg-slate-900/70 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {status === 'pending' ? 'To Do' : status === 'partial' ? 'Partial' : 'Done ✓'}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <p className="text-sm text-amber-100 whitespace-pre-wrap leading-relaxed">
+              <p
+                className={`text-xs sm:text-sm whitespace-pre-wrap leading-relaxed ${
+                  yesterdayPlanStatus === 'done' ? 'line-through text-amber-200/60' : 'text-amber-100'
+                }`}
+              >
                 {previousDayPlan.text}
               </p>
             </div>
           )}
 
-          <form onSubmit={handleSaveThreeWindows} className="space-y-4">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Window 1: Аналіз інших сценаріїв */}
-              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
-                <div className="flex items-center gap-2">
-                  <Film className="h-4 w-4 text-emerald-400 shrink-0" />
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
-                    1. Аналіз інших сценаріїв
-                  </h2>
-                </div>
-                <p className="text-xs text-slate-400">
-                  Нотатки про структуру, діалоги, темп чи прийоми з прочитаного (необов’язково).
+          <form onSubmit={handleSaveWork} className="space-y-4">
+            {/* Pages Actually Written Today */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-100">Pages Written Today</h2>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  {pagesWrittenToday >= 5
+                    ? 'Daily 5+ page target reached'
+                    : `${Math.max(0, 5 - pagesWrittenToday)} pages left to 5p target`}
                 </p>
-                <textarea
-                  rows={7}
-                  value={analysisText}
-                  onChange={(e) => setAnalysisText(e.target.value)}
-                  placeholder="Що сподобалося або спрацювало у чужому сценарії..."
-                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPagesWrittenToday((p) => Math.max(0, p - 1))}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800"
+                  aria-label="Decrease pages"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={pagesWrittenToday}
+                  onChange={(e) => setPagesWrittenToday(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-16 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 text-center text-sm font-bold text-slate-100 tabular-nums"
                 />
-              </section>
+                <button
+                  type="button"
+                  onClick={() => setPagesWrittenToday((p) => p + 1)}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800"
+                  aria-label="Increase pages"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
 
-              {/* Window 2: Що фактично написав */}
-              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
+            {/* Sharp Daily Self-Analysis Prompts */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <PenLine className="h-4 w-4 text-emerald-400 shrink-0" />
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
-                    2. Що фактично написав
-                  </h2>
+                  <h2 className="text-sm font-bold text-slate-100">Craft Check on Today’s Pages</h2>
                 </div>
-                <p className="text-xs text-slate-400">
-                  {previousDayPlan
-                    ? 'Звірся з вчорашнім планом вище та зафіксуй зроблене за сьогодні (необов’язково).'
-                    : 'Які сцени, сторінки чи правки ти написав сьогодні (необов’язково).'}
-                </p>
-                <textarea
-                  rows={7}
-                  value={resultText}
-                  onChange={(e) => setResultText(e.target.value)}
-                  placeholder="Опиши, що вдалося написати сьогодні..."
-                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Scene Turn &amp; Conflict (what changed &amp; what resisted?)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={sceneTurnNote}
+                    onChange={(e) => setSceneTurnNote(e.target.value)}
+                    placeholder="What shift happened in the scene(s) you wrote today?"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-emerald-300 mb-1">
+                    What Worked (strongest beat, line, or visual action)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={workedWell}
+                    onChange={(e) => setWorkedWell(e.target.value)}
+                    placeholder="Why did that moment land?"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-amber-300 mb-1">
+                    Needs Rewrite (where pacing, subtext, or stakes dragged)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={didNotWork}
+                    onChange={(e) => setDidNotWork(e.target.value)}
+                    placeholder="What feels flat, on-the-nose, or unclear?"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
               </section>
 
-              {/* Window 3: Плани на наступний день */}
-              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3 flex flex-col">
-                <div className="flex items-center gap-2">
-                  <ClipboardList className="h-4 w-4 text-amber-400 shrink-0" />
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100">
-                    3. Плани на наступний день
-                  </h2>
+              <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3 flex flex-col">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ClipboardList className="h-4 w-4 text-amber-400 shrink-0" />
+                    <h2 className="text-sm sm:text-base font-bold text-slate-100">For Tomorrow &amp; Reading</h2>
+                  </div>
+                  {savedTodayRecord?.nextDayPlan?.trim() && (
+                    <span className="text-xs font-semibold text-emerald-400">
+                      Saved for tomorrow
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-slate-400">
-                  Усе, що напишеш тут, автоматично з’явиться завтра вгорі як нагадування (необов’язково).
-                </p>
-                <textarea
-                  rows={7}
-                  value={nextDayPlanText}
-                  onChange={(e) => setNextDayPlanText(e.target.value)}
-                  placeholder="Наприклад: дописати конфлікт у 2-му акті, скоротити діалог у сцені 4..."
-                  className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-300">
+                      Plan for Tomorrow (appears at top tomorrow)
+                    </label>
+                    <div className="flex items-center gap-1.5 text-xs text-slate-400 tabular-nums">
+                      <span>Target pages:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={plannedPagesTomorrow}
+                        onChange={(e) => setPlannedPagesTomorrow(Math.max(1, Number(e.target.value) || 5))}
+                        className="w-12 min-h-[28px] rounded-lg border border-slate-700 bg-slate-950 text-center text-xs font-semibold text-slate-100"
+                      />
+                    </div>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={nextDayPlanText}
+                    onChange={(e) => setNextDayPlanText(e.target.value)}
+                    placeholder="What will you write or fix tomorrow? E.g. Draft confrontation in Act 2 scene 14..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div className="flex-1 flex flex-col">
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Scripts Studied Today (optional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={analysisText}
+                    onChange={(e) => setAnalysisText(e.target.value)}
+                    placeholder="Notes from scripts you read or watched today..."
+                    className="w-full flex-1 rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
               </section>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-3.5">
               <div className="text-xs text-slate-400 tabular-nums">
-                Дата запису: <strong className="text-slate-200">{dashboard.today}</strong>
-                {windowsFeedback && (
-                  <span className="ml-3 font-semibold text-emerald-400">{windowsFeedback}</span>
+                Date: <strong className="text-slate-200">{dashboard.today}</strong>
+                {workFeedback && (
+                  <span className="ml-2 font-semibold text-emerald-400">{workFeedback}</span>
                 )}
               </div>
               <button
                 type="submit"
-                disabled={savingWindows}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                disabled={savingWork}
+                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                {savingWindows ? 'Збереження...' : 'Зберегти запис за сьогодні'}
+                {savingWork ? 'Saving...' : 'Save Today’s Work'}
               </button>
             </div>
           </form>
 
-          {/* Compact History of Daily Screenwriting Logs */}
           {dailyHistory.length > 0 && (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
-              <h3 className="text-sm font-bold text-slate-200">
-                Попередні дні ({dailyHistory.length})
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                Recent Logs ({dailyHistory.length})
               </h3>
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 {dailyHistory.slice(0, 7).map((item) => (
                   <div
                     key={item.date}
-                    className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1.5 text-xs"
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-1 text-xs"
                   >
-                    <p className="font-semibold text-emerald-400 tabular-nums">{item.date}</p>
-                    {item.analysis && (
-                      <p className="text-slate-300">
-                        <strong className="text-slate-400">Аналіз:</strong> {item.analysis}
+                    <div className="flex items-center justify-between gap-2 tabular-nums">
+                      <p className="font-semibold text-emerald-400">{item.date}</p>
+                      {typeof item.pagesWritten === 'number' && (
+                        <span className="text-[11px] text-slate-300 font-semibold">
+                          {item.pagesWritten} pages
+                        </span>
+                      )}
+                    </div>
+                    {(item.sceneTurnNote || item.result) && (
+                      <p className="text-slate-200">
+                        <strong className="text-slate-400">Turn:</strong> {item.sceneTurnNote || item.result}
                       </p>
                     )}
-                    {item.result && (
-                      <p className="text-slate-200">
-                        <strong className="text-slate-400">Написано:</strong> {item.result}
+                    {item.workedWell && (
+                      <p className="text-emerald-200/90">
+                        <strong className="text-emerald-400">Worked:</strong> {item.workedWell}
+                      </p>
+                    )}
+                    {item.didNotWork && (
+                      <p className="text-amber-200/90">
+                        <strong className="text-amber-400">Rewrite:</strong> {item.didNotWork}
+                      </p>
+                    )}
+                    {item.analysis && (
+                      <p className="text-slate-300">
+                        <strong className="text-slate-400">Studied:</strong> {item.analysis}
                       </p>
                     )}
                     {item.nextDayPlan && (
-                      <p className="text-amber-200/90">
-                        <strong className="text-amber-300">План на наступний день:</strong>{' '}
-                        {item.nextDayPlan}
+                      <p className="text-sky-200/90">
+                        <strong className="text-sky-400">Next Plan:</strong> {item.nextDayPlan}
                       </p>
                     )}
                   </div>
@@ -567,187 +762,79 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
         </div>
       )}
 
-      {activeTab === 'daily_analysis' && (
-        <div className="space-y-6">
-          {/* Hero Banner inside secondary tab */}
+      {/* TAB 2: FILM & SCRIPT BREAKDOWN */}
+      {activeTab === 'breakdown' && (
+        <div className="space-y-4">
           <div className="relative overflow-hidden rounded-2xl border border-slate-800">
             <img
               src={screenwritingDeskImg}
-              alt="Робочий стіл сценаристки"
+              alt="Screenwriting desk"
               referrerPolicy="no-referrer"
-              className="h-32 sm:h-40 w-full object-cover"
+              className="h-28 sm:h-36 w-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent flex flex-col justify-end p-5">
-              <h2 className="text-lg sm:text-xl font-bold text-white">
-                Розбір фільмів та щоденний чекліст
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent flex flex-col justify-end p-4">
+              <h2 className="text-base sm:text-lg font-bold text-white">
+                Film & Script Breakdown
               </h2>
             </div>
           </div>
-          {/* Daily Checklist: Read + Analyze + Write minimum 5 pages */}
-          <form
-            onSubmit={handleSaveDailyChecklist}
-            className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <BookOpen className="h-5 w-5 text-emerald-400" />
-                <div>
-                  <h2 className="text-base font-bold text-slate-100">
-                    Щоденний чекліст сценаристки ({dashboard.today})
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Прочитати сценарій, проаналізувати й написати мінімум 5 сторінок за день.
-                  </p>
-                </div>
-              </div>
-              <span
-                className={`text-xs font-semibold tabular-nums ${
-                  data.todayChecklist.scriptDone ? 'text-emerald-400' : 'text-amber-400'
-                }`}
-              >
-                {data.todayChecklist.scriptDone ? 'День зараховано' : 'У процесі'}
-              </span>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <button
-                type="button"
-                onClick={() => setAnalyzedAndRead((v) => !v)}
-                className={`min-h-[52px] flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                  analyzedAndRead
-                    ? 'border-emerald-700 bg-emerald-950/35 text-emerald-200'
-                    : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:bg-slate-800/70'
-                }`}
-              >
-                <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                    analyzedAndRead ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-slate-600'
-                  }`}
-                >
-                  {analyzedAndRead && <Check className="h-3.5 w-3.5" />}
-                </span>
-                <span className="text-xs sm:text-sm font-medium">
-                  Прочитала сценарій і проаналізувала
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDidWriteToday((v) => !v)}
-                className={`min-h-[52px] flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                  didWriteToday
-                    ? 'border-emerald-700 bg-emerald-950/35 text-emerald-200'
-                    : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:bg-slate-800/70'
-                }`}
-              >
-                <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                    didWriteToday ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-slate-600'
-                  }`}
-                >
-                  {didWriteToday && <Check className="h-3.5 w-3.5" />}
-                </span>
-                <span className="text-xs sm:text-sm font-medium">
-                  Написала сьогодні свій текст / сцену
-                </span>
-              </button>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-2.5 flex items-center justify-between gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300">
-                    Написано сторінок (мін. 5)
-                  </label>
-                  <p className={`text-[11px] tabular-nums ${pagesReady ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {pagesReady ? 'Норму 5+ сторінок виконано' : `Ще ${Math.max(0, 5 - (Number(pagesWritten) || 0))} стор. до мінімуму`}
-                  </p>
-                </div>
-                <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  value={pagesWritten}
-                  onChange={(e) => {
-                    const val = Math.max(0, Number(e.target.value) || 0);
-                    setPagesWritten(val);
-                    if (val >= 5) setDidWriteToday(true);
-                  }}
-                  className="w-20 min-h-[40px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-center text-sm font-bold text-slate-100 tabular-nums"
-                />
-              </div>
-            </div>
-
-            {checklistFeedback && (
-              <p className="text-xs font-medium text-emerald-400">{checklistFeedback}</p>
-            )}
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={checklistSaving}
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-slate-100 px-5 text-xs font-semibold text-slate-900 hover:bg-slate-200 disabled:opacity-60"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                {checklistSaving ? 'Збереження...' : 'Зберегти чекліст дня'}
-              </button>
-            </div>
-          </form>
-
-          {/* Main Grid: Left = User's Universal Film Breakdown Form & Notes; Right = Film Watchlist (Titles only, NO pre-written analyses) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-7 space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <div className="lg:col-span-7 space-y-4">
               <form
                 onSubmit={handleSaveAnalysis}
-                className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4"
+                className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3"
               >
                 <div>
-                  <h2 className="text-lg font-bold text-slate-100">
-                    Мій розбір фільму чи сценарію
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Впиши назву будь-якого фільму й відповідай на однакові запитання, щоб формувати власні інсайти.
+                  <h2 className="text-sm font-bold text-slate-100">Analyze a Film or Script</h2>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Use the same structural lens across every film you study.
                   </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Назва фільму або серіалу *
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Film or Series Title *
                   </label>
                   <input
                     value={filmTitle}
                     onChange={(e) => setFilmTitle(e.target.value)}
-                    placeholder="Напр.: Початок, Стрінгер, Тар, або обери зі списку праворуч..."
-                    className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
+                    placeholder="E.g. Inception, Nightcrawler, Tár, or pick from sidebar..."
+                    className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
                   />
                 </div>
 
-                <div className="space-y-3.5 pt-1">
-                  {UNIVERSAL_SCREENPLAY_QUESTIONS.map((q) => (
-                    <div key={q.key}>
-                      <label className="block text-xs font-semibold text-slate-200 mb-1">
-                        {q.labelUk}
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={answers[q.key] || ''}
-                        onChange={(e) =>
-                          setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }))
-                        }
-                        placeholder={q.placeholderUk}
-                        className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100 placeholder:text-slate-500"
-                      />
-                    </div>
-                  ))}
+                <div className="space-y-2.5 pt-1">
+                  {UNIVERSAL_SCREENPLAY_QUESTIONS.map((q) => {
+                    const qEn = QUESTION_EN[q.key];
+                    return (
+                      <div key={q.key}>
+                        <label className="block text-[11px] font-semibold text-slate-200 mb-1">
+                          {qEn ? qEn.label : q.labelUk}
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={answers[q.key] || ''}
+                          onChange={(e) =>
+                            setAnswers((prev) => ({ ...prev, [q.key]: e.target.value }))
+                          }
+                          placeholder={qEn ? qEn.placeholder : q.placeholderUk}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Короткий висновок / що переношу у свій сценарій (за бажанням)
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Key Takeaway (optional)
                   </label>
                   <input
                     value={keyTakeaway}
                     onChange={(e) => setKeyTakeaway(e.target.value)}
-                    placeholder="Головне правило або знахідка для твого тексту..."
-                    className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
+                    placeholder="Main craft lesson to apply..."
+                    className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
                   />
                 </div>
 
@@ -758,76 +845,80 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
                 <button
                   type="submit"
                   disabled={savingAnalysis}
-                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  {savingAnalysis ? 'Збереження...' : 'Зберегти мої інсайти до фільму'}
+                  {savingAnalysis ? 'Saving...' : 'Save Breakdown'}
                 </button>
               </form>
 
-              {/* Saved User Film Analyses */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
-                <h3 className="text-base font-bold text-slate-100">
-                  Мої розбори й інсайти ({data.analysisNotes.length})
+              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-100">
+                  Saved Breakdowns ({data.analysisNotes.length})
                 </h3>
                 {data.analysisNotes.length === 0 ? (
                   <p className="text-xs text-slate-400">
-                    Поки немає твоїх розборів. Впиши перший фільм вище й заповни відповіді.
+                    No breakdowns yet. Log your first film above.
                   </p>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     {data.analysisNotes.map((note) => {
                       const hasStructuredAnswers =
-                        note.answersJson && Object.values(note.answersJson).some((v) => String(v || '').trim());
+                        note.answersJson &&
+                        Object.values(note.answersJson).some((v) => String(v || '').trim());
 
                       return (
                         <article
                           key={note.id}
-                          className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5"
+                          className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <p className="text-xs text-slate-400 tabular-nums">
+                              <p className="text-[11px] text-slate-400 tabular-nums">
                                 {note.date}
                                 {typeof note.pagesWritten === 'number' && note.pagesWritten > 0
-                                  ? ` · Написано: ${note.pagesWritten} стор.`
+                                  ? ` · ${note.pagesWritten}p`
                                   : ''}
                               </p>
-                              <h4 className="mt-0.5 text-base font-bold text-slate-100">
+                              <h4 className="mt-0.5 text-sm font-bold text-slate-100">
                                 {note.filmTitle}
                               </h4>
                             </div>
                             <button
+                              type="button"
                               onClick={() => handleDeleteAnalysis(note.id)}
-                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400"
-                              aria-label="Видалити розбір"
+                              className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400"
+                              aria-label="Delete breakdown"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
 
                           {hasStructuredAnswers ? (
-                            <div className="space-y-2 pt-1">
+                            <div className="space-y-1.5 pt-1">
                               {UNIVERSAL_SCREENPLAY_QUESTIONS.map((q) => {
                                 const ans = note.answersJson?.[q.key]?.trim();
                                 if (!ans) return null;
+                                const qEn = QUESTION_EN[q.key];
                                 return (
                                   <div key={q.key} className="text-xs space-y-0.5">
-                                    <p className="font-semibold text-slate-400">{q.labelUk}</p>
-                                    <p className="text-sm text-slate-200 whitespace-pre-wrap">{ans}</p>
+                                    <p className="font-semibold text-slate-400">
+                                      {qEn ? qEn.label : q.labelUk}
+                                    </p>
+                                    <p className="text-slate-200 whitespace-pre-wrap">{ans}</p>
                                   </div>
                                 );
                               })}
                             </div>
                           ) : (
-                            <p className="text-sm text-slate-200 whitespace-pre-wrap">
+                            <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap">
                               {note.observations}
                             </p>
                           )}
 
                           {note.keyTakeaway && (
                             <p className="pt-1 text-xs font-semibold text-emerald-400">
-                              Висновок для сценарію: {note.keyTakeaway}
+                              Takeaway: {note.keyTakeaway}
                             </p>
                           )}
                         </article>
@@ -838,52 +929,54 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Right Sidebar: Recommended Films WITHOUT pre-written analysis */}
-            <aside className="lg:col-span-5 space-y-5">
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+            {/* Right Sidebar: Watchlist */}
+            <aside className="lg:col-span-5">
+              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
                 <div>
-                  <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-emerald-400" />
-                    Що варто подивитися й розібрати
+                    Watchlist
                   </h3>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Лише рекомендації без готового аналізу. Коли натискаєш «Подивилася», у списку з’являється новий фільм, а назва підставляється для твоїх інсайтів.
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Tap Watched to rotate in a new title and prefill the form.
                   </p>
                 </div>
 
                 {data.recommendedFilms.length === 0 ? (
                   <p className="text-xs text-slate-400">
-                    Ти переглянула всі фільми з рекомендаційного пулу! Продовжуй додавати власні назви у формі ліворуч.
+                    All recommended films watched. Enter custom titles on the left.
                   </p>
                 ) : (
-                  <ul className="space-y-2.5">
+                  <ul className="space-y-2">
                     {data.recommendedFilms.map((film) => (
                       <li
                         key={film.id}
-                        className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex flex-col gap-2.5"
+                        className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex flex-col gap-2"
                       >
                         <div>
-                          <p className="text-sm font-semibold text-slate-100">{film.title}</p>
-                          <p className="text-xs text-slate-400 tabular-nums">
+                          <p className="text-xs sm:text-sm font-semibold text-slate-100">
+                            {film.title}
+                          </p>
+                          <p className="text-[11px] text-slate-400 tabular-nums">
                             {film.year} · {film.genre}
                           </p>
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex gap-2">
                           <button
                             type="button"
                             disabled={watchingFilm === film.id}
                             onClick={() => handleMarkFilmWatched(film)}
-                            className="min-h-[36px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60 whitespace-nowrap"
+                            className="min-h-[34px] flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
                           >
                             <Check className="h-3.5 w-3.5" />
-                            {watchingFilm === film.id ? 'Оновлюю...' : 'Подивилася'}
+                            {watchingFilm === film.id ? 'Updating...' : 'Watched'}
                           </button>
                           <button
                             type="button"
                             onClick={() => setFilmTitle(film.title)}
-                            className="min-h-[36px] inline-flex items-center justify-center rounded-lg border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap"
+                            className="min-h-[34px] inline-flex items-center justify-center rounded-lg border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
                           >
-                            Розібрати
+                            Analyze
                           </button>
                         </div>
                       </li>
@@ -892,27 +985,27 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
                 )}
 
                 {data.watchedFilms.length > 0 && (
-                  <div className="pt-3 border-t border-slate-800 space-y-2">
+                  <div className="pt-2.5 border-t border-slate-800 space-y-2">
                     <button
                       type="button"
                       onClick={() => setShowWatchedList((v) => !v)}
-                      className="text-xs font-semibold text-slate-400 hover:text-slate-200"
+                      className="text-xs font-semibold text-slate-400 hover:text-slate-200 tabular-nums"
                     >
                       {showWatchedList
-                        ? `Сховати переглянуті (${data.watchedFilms.length})`
-                        : `Показати переглянуті (${data.watchedFilms.length})`}
+                        ? `Hide watched (${data.watchedFilms.length})`
+                        : `Show watched (${data.watchedFilms.length})`}
                     </button>
                     {showWatchedList && (
                       <ul className="space-y-1 text-xs text-slate-400">
                         {data.watchedFilms.map((wf) => (
                           <li key={wf} className="flex items-center justify-between gap-2">
-                            <span>{wf}</span>
+                            <span className="truncate">{wf}</span>
                             <button
                               type="button"
                               onClick={() => setFilmTitle(wf)}
                               className="text-emerald-400 hover:underline shrink-0"
                             >
-                              Розібрати
+                              Analyze
                             </button>
                           </li>
                         ))}
@@ -926,18 +1019,18 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
         </div>
       )}
 
-      {/* TAB 2: MY STORY IDEAS ("МОЇ ІДЕЇ") */}
-      {activeTab === 'my_ideas' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* TAB 3: IDEAS */}
+      {activeTab === 'ideas' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <form
             onSubmit={handleSaveIdea}
-            className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4"
+            className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Feather className="h-5 w-5 text-emerald-400" />
-                <h2 className="text-base font-bold text-slate-100">
-                  {editingIdeaId !== null ? 'Редагувати ідею' : 'Нова ідея сценарію'}
+                <Feather className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-slate-100">
+                  {editingIdeaId !== null ? 'Edit Idea' : 'New Story Idea'}
                 </h2>
               </div>
               {editingIdeaId !== null && (
@@ -953,45 +1046,45 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
                   }}
                   className="text-xs text-slate-400 hover:text-slate-200"
                 >
-                  Скасувати
+                  Cancel
                 </button>
               )}
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Назва ідеї / проєкту *
+              <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                Project Title *
               </label>
               <input
                 value={ideaTitle}
                 onChange={(e) => setIdeaTitle(e.target.value)}
-                placeholder="Напр.: Нічна зміна в архіві"
-                className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100"
+                placeholder="E.g. Night Shift at the Archive"
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs sm:text-sm text-slate-100"
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Жанр або формат
+                <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                  Genre / Format
                 </label>
                 <input
                   value={ideaGenre}
                   onChange={(e) => setIdeaGenre(e.target.value)}
-                  placeholder="Повний метр, трилер, серіал..."
-                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                  placeholder="Feature, thriller, series..."
+                  className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Статус</label>
+                <label className="block text-[11px] font-medium text-slate-300 mb-1">Status</label>
                 <select
                   value={ideaStatus}
                   onChange={(e) => setIdeaStatus(e.target.value)}
-                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                  className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
                 >
                   {IDEA_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
+                    <option key={s.value} value={s.value}>
+                      {s.label}
                     </option>
                   ))}
                 </select>
@@ -999,27 +1092,27 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Короткий сюжет / логлайн *
+              <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                Logline / Short Plot *
               </label>
               <textarea
                 rows={4}
                 value={ideaShortPlot}
                 onChange={(e) => setIdeaShortPlot(e.target.value)}
-                placeholder="Про кого історія, чого прагне герой, що йде не так і чим усе ускладнюється..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-slate-100"
+                placeholder="Who is the protagonist, what do they want, and what goes wrong?"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs sm:text-sm text-slate-100"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Додаткові нотатки (сцени, репліки, персонажі)
+              <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                Extra Notes (scenes, lines, characters)
               </label>
               <textarea
                 rows={3}
                 value={ideaNotes}
                 onChange={(e) => setIdeaNotes(e.target.value)}
-                placeholder="Деталі, образи або поворотні точки..."
+                placeholder="Turning points, motifs, key dialogue..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-100"
               />
             </div>
@@ -1031,83 +1124,81 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
             <button
               type="submit"
               disabled={savingIdea}
-              className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
             >
               <Plus className="h-4 w-4" />
               {savingIdea
-                ? 'Збереження...'
+                ? 'Saving...'
                 : editingIdeaId !== null
-                  ? 'Оновити ідею'
-                  : 'Зберегти ідею сюжету'}
+                  ? 'Update Idea'
+                  : 'Save Idea'}
             </button>
           </form>
 
-          <div className="lg:col-span-7 space-y-4">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-slate-100">
-                  Банк моїх ідей ({data.storyIdeas.length})
-                </h2>
-              </div>
+          <div className="lg:col-span-7">
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3">
+              <h2 className="text-sm font-bold text-slate-100 tabular-nums">
+                Story Bank ({data.storyIdeas.length})
+              </h2>
 
               {data.storyIdeas.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
-                  Тут зберігаються твої сюжети, логлайни й майбутні сценарії. Додай першу ідею ліворуч.
+                <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-400">
+                  Save loglines, scenes, and future script concepts here.
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {data.storyIdeas.map((idea) => (
                     <article
                       key={idea.id}
-                      className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5"
+                      className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <h3 className="text-base font-bold text-slate-100">{idea.title}</h3>
-                          <p className="text-xs text-slate-400">
+                          <h3 className="text-sm font-bold text-slate-100">{idea.title}</h3>
+                          <p className="text-[11px] text-slate-400">
                             {idea.genreOrFormat ? `${idea.genreOrFormat} · ` : ''}
-                            Статус: {idea.status}
+                            {IDEA_STATUSES.find((s) => s.value === idea.status)?.label || idea.status}
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5">
                           <select
                             value={idea.status}
                             onChange={(e) => handleUpdateIdeaStatus(idea.id, e.target.value)}
-                            aria-label="Статус ідеї"
-                            className="min-h-[34px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs text-slate-200"
+                            aria-label="Idea status"
+                            className="min-h-[32px] rounded-lg border border-slate-700 bg-slate-900 px-2 text-[11px] text-slate-200"
                           >
                             {IDEA_STATUSES.map((s) => (
-                              <option key={s} value={s}>
-                                {s}
+                              <option key={s.value} value={s.value}>
+                                {s.label}
                               </option>
                             ))}
                           </select>
                           <button
                             type="button"
                             onClick={() => handleStartEditIdea(idea)}
-                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
-                            aria-label="Редагувати ідею"
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+                            aria-label="Edit idea"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
                             onClick={() => handleDeleteIdea(idea.id)}
-                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-700 text-rose-400 hover:bg-rose-950/40"
-                            aria-label="Видалити ідею"
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-700 text-rose-400 hover:bg-rose-950/40"
+                            aria-label="Delete idea"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </div>
 
-                      <p className="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">
                         {idea.shortPlot}
                       </p>
 
                       {idea.notes && (
-                        <p className="text-xs text-slate-400 whitespace-pre-wrap border-t border-slate-800 pt-2">
-                          Нотатки: {idea.notes}
+                        <p className="text-[11px] text-slate-400 whitespace-pre-wrap border-t border-slate-800 pt-1.5">
+                          Notes: {idea.notes}
                         </p>
                       )}
                     </article>
@@ -1131,7 +1222,7 @@ export const ScreenwritingWorkspace: React.FC<ScreenwritingWorkspaceProps> = ({
         <QuickNoteModal
           defaultDate={dashboard.today}
           defaultTrack="screenwriting"
-          defaultTitle={filmTitle.trim() ? `Сценарій: ${filmTitle.trim()}` : 'Сценаристика'}
+          defaultTitle={filmTitle.trim() ? `Script: ${filmTitle.trim()}` : 'Screenwriting'}
           onClose={() => setShowNoteModal(false)}
           onSaved={onRefresh}
         />

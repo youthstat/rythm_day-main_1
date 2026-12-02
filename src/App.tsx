@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { signInOwner } from './lib/ownerAuth.ts';
-import { apiFetch } from './lib/api.ts';
+import { apiFetch, speakEnglishWord } from './lib/api.ts';
 import { hydrateLocalStoreFromCloud } from './lib/localStore.ts';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   dispatchWordReminderNotification,
+  getBrowserNotificationPermission,
   isIntervalElapsed,
   isWithinActiveHours,
   normalizeNotificationSettings,
@@ -19,6 +20,7 @@ import {
   type EnglishTab,
   type EnglishTaskMode,
 } from './components/EnglishWorkspace.tsx';
+import { YogaWorkspace } from './components/YogaWorkspace.tsx';
 import { DebatesWorkspace } from './components/DebatesWorkspace.tsx';
 import { SelfDevWorkspace } from './components/SelfDevWorkspace.tsx';
 import { ScreenwritingWorkspace } from './components/ScreenwritingWorkspace.tsx';
@@ -26,20 +28,27 @@ import { ProgressView } from './components/ProgressView.tsx';
 import { NotesView } from './components/NotesView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { DeveloperWindowModal } from './components/DeveloperWindowModal.tsx';
-import { QuickAddContextModal, type QuickAddKind } from './components/QuickAddContextModal.tsx';
 import { OfflineIndicator } from './hooks/usePWAInstall.tsx';
 import {
+  ArrowRight,
   Bell,
+  BellRing,
+  BookOpen,
+  Check,
+  Eye,
+  EyeOff,
+  Feather,
   FileText,
   Home,
-  Plus,
+  RotateCw,
   Settings,
   TrendingUp,
+  Volume2,
   X,
 } from 'lucide-react';
 
 type ActiveModule = 'home' | 'english' | 'screenwriting' | 'notes' | 'progress' | 'settings';
-type HomeSubTrack = 'debates' | 'self_dev' | null;
+type HomeSubTrack = 'yoga' | 'debates' | 'self_dev' | null;
 
 export default function App() {
   const [unlocked, setUnlocked] = useState<boolean>(() => isUnlocked());
@@ -48,7 +57,6 @@ export default function App() {
   const [loadingDash, setLoadingDash] = useState(false);
   const [dashError, setDashError] = useState<string | null>(null);
 
-  // Navigation State: Home = TodayView ("сторінка будинку")
   const [activeModule, setActiveModule] = useState<ActiveModule>('home');
   const [homeSubTrack, setHomeSubTrack] = useState<HomeSubTrack>(null);
   const [englishOuterTab, setEnglishOuterTab] = useState<EnglishOuterTab>('tasks');
@@ -57,17 +65,17 @@ export default function App() {
   const [deepLinkLessonId, setDeepLinkLessonId] = useState<number | null>(null);
   const [focusedWordId, setFocusedWordId] = useState<number | null>(null);
 
-  // Quick Add '+' Modal
-  const [quickAddOpen, setQuickAddOpen] = useState(false);
-  const [refreshSignal, setRefreshSignal] = useState(0);
   const [devWindowOpen, setDevWindowOpen] = useState(false);
 
-  // In-app reminder banner (used when Safari tab is open or system permission isn't granted)
   const [inAppReminder, setInAppReminder] = useState<{
     word: WordItem;
     showTranslation: boolean;
   } | null>(null);
   const [allWordsDoneNotice, setAllWordsDoneNotice] = useState(false);
+  const [showNotifQuickModal, setShowNotifQuickModal] = useState(false);
+  const [notifConnecting, setNotifConnecting] = useState(false);
+  const [notifQuickStatus, setNotifQuickStatus] = useState<string | null>(null);
+  const [processingReminderWord, setProcessingReminderWord] = useState(false);
   const schedulingLockRef = useRef(false);
 
   useEffect(() => {
@@ -84,7 +92,6 @@ export default function App() {
     setInAppReminder(null);
   }, []);
 
-  // Deep-links: ?repeatWordId=... & #lesson=... & SW postMessage
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const repeatParam = Number(params.get('repeatWordId'));
@@ -102,8 +109,7 @@ export default function App() {
         setDeepLinkLessonId(Number(m[1]));
         setHomeSubTrack(null);
         setActiveModule('english');
-        setEnglishOuterTab('tasks');
-        setEnglishTaskMode('exercises');
+        setEnglishOuterTab('grammar');
         setEnglishInnerTab('weekly');
       }
     };
@@ -134,7 +140,7 @@ export default function App() {
       const data = await apiFetch<DashboardResponse>('/api/me');
       setDashboard(data);
     } catch (err: unknown) {
-      setDashError(err instanceof Error ? err.message : 'Не вдалося завантажити дані');
+      setDashError(err instanceof Error ? err.message : 'Failed to load data');
     } finally {
       setLoadingDash(false);
     }
@@ -172,7 +178,6 @@ export default function App() {
     };
   }, [unlocked, fetchDashboard]);
 
-  // Trigger a scheduled or test word reminder
   const runReminderCheck = useCallback(
     async (forceTest = false, overrideSettings?: NotificationSettings) => {
       if (!dashboard || schedulingLockRef.current) return;
@@ -224,18 +229,16 @@ export default function App() {
             : prev
         );
 
-        const delivery = await dispatchWordReminderNotification(
+        await dispatchWordReminderNotification(
           word,
           settings.showTranslationInNotification,
           openWordFromNotification
         );
 
-        if (delivery === 'in_app' || forceTest) {
-          setInAppReminder({
-            word,
-            showTranslation: settings.showTranslationInNotification,
-          });
-        }
+        setInAppReminder({
+          word,
+          showTranslation: settings.showTranslationInNotification,
+        });
       } finally {
         schedulingLockRef.current = false;
       }
@@ -243,7 +246,85 @@ export default function App() {
     [dashboard, openWordFromNotification]
   );
 
-  // Poll every 30s and on tab visibility focus
+  const currentNotifSettings = normalizeNotificationSettings(
+    dashboard?.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS
+  );
+
+  const updateQuickNotifSettings = async (
+    patch: Partial<NotificationSettings>,
+    triggerImmediateWord = false
+  ) => {
+    if (!dashboard) return;
+    setNotifConnecting(true);
+    setNotifQuickStatus(null);
+    try {
+      const next: NotificationSettings = normalizeNotificationSettings({
+        ...currentNotifSettings,
+        ...patch,
+      });
+
+      if (next.enabled && typeof window !== 'undefined' && 'Notification' in window) {
+        if (Notification.permission === 'default') {
+          try {
+            await Notification.requestPermission();
+          } catch {
+            // In-app reminders remain active
+          }
+        }
+      }
+
+      await apiFetch('/api/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ notificationSettingsJson: next }),
+      });
+
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              user: { ...prev.user, notificationSettingsJson: next },
+            }
+          : prev
+      );
+
+      if (next.enabled) {
+        const perm = getBrowserNotificationPermission();
+        setNotifQuickStatus(
+          perm === 'granted'
+            ? `Notifications active — repeating every ${next.intervalMinutes}m.`
+            : `In-app word pop-ups active — every ${next.intervalMinutes}m.`
+        );
+        if (triggerImmediateWord) {
+          await runReminderCheck(true, next);
+        }
+      } else {
+        setNotifQuickStatus('Word reminders paused.');
+      }
+    } finally {
+      setNotifConnecting(false);
+    }
+  };
+
+  const handleReminderWordAction = async (rating: 1 | 4) => {
+    if (!inAppReminder || processingReminderWord) return;
+    setProcessingReminderWord(true);
+    try {
+      await apiFetch(`/api/cards/${inAppReminder.word.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      });
+      await fetchDashboard();
+      if (rating === 1) {
+        // Pop up next word to repeat right away
+        await runReminderCheck(true);
+      } else {
+        setInAppReminder(null);
+      }
+    } finally {
+      setProcessingReminderWord(false);
+    }
+  };
+
   useEffect(() => {
     if (!unlocked || !dashboard) return;
     void runReminderCheck(false);
@@ -278,7 +359,7 @@ export default function App() {
   };
 
   const openTrackFromHome = (
-    target: 'english' | 'debates' | 'self_dev' | 'screenwriting' | 'progress' | 'notes',
+    target: 'yoga' | 'english' | 'debates' | 'self_dev' | 'screenwriting' | 'progress' | 'notes',
     englishTab: EnglishTab = 'daily'
   ) => {
     if (target === 'progress') {
@@ -296,12 +377,23 @@ export default function App() {
     if (target === 'english') {
       setHomeSubTrack(null);
       setActiveModule('english');
-      setEnglishOuterTab('tasks');
-      if (englishTab === 'daily') {
-        setEnglishTaskMode('swipes');
-      } else {
-        setEnglishTaskMode('exercises');
+      if (englishTab === 'tutor_feedback' || englishTab === 'mistakes') {
+        setEnglishOuterTab('feedback');
         setEnglishInnerTab(englishTab);
+      } else if (englishTab === 'grammar' || englishTab === 'grammar_practice' || englishTab === 'weekly') {
+        setEnglishOuterTab('grammar');
+        setEnglishInnerTab(englishTab);
+      } else {
+        setEnglishOuterTab('tasks');
+        if (englishTab === 'words_practice') {
+          setEnglishTaskMode('word_practice');
+        } else if (englishTab === 'translation') {
+          setEnglishTaskMode('translation');
+        } else if (englishTab === 'phrases') {
+          setEnglishTaskMode('links_tasks');
+        } else {
+          setEnglishTaskMode('swipes');
+        }
       }
       return;
     }
@@ -309,71 +401,127 @@ export default function App() {
     setHomeSubTrack(target);
   };
 
-  const contextQuickAddKind = (): QuickAddKind => {
-    if (activeModule === 'notes') return 'link_note';
-    if (activeModule === 'english' && englishOuterTab === 'dictionary') return 'word';
-    if (activeModule === 'home' || activeModule === 'screenwriting') return 'task';
-    return 'word';
-  };
-
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 pb-10">
-      {/* Mobile-First Sticky Top Navigation Bar */}
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 lg:pb-8">
+      {/* Top Bar: Plain App Title + Desktop Nav + Notifications Bell */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-1.5 px-2.5 sm:px-6">
-          {/* Left: Home (Будинок), English, Сценаристика */}
-          <nav aria-label="Основна навігація" className="flex items-center gap-1 sm:gap-2 min-w-0">
+        <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => navigateModule('home')}
+            className="flex items-center gap-2 text-left shrink-0"
+          >
+            <span className="text-base font-bold tracking-tight text-slate-50">
+              Daily Rhythm
+            </span>
+          </button>
+
+          {/* Desktop Navigation Bar */}
+          <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-1">
             <button
               type="button"
               onClick={() => navigateModule('home')}
-              title="Home"
-              aria-label="Home"
-              className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
                 activeModule === 'home'
-                  ? 'bg-emerald-700/25 text-emerald-300'
-                  : 'text-slate-200 hover:bg-slate-800'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
               }`}
             >
-              <Home className="h-4 w-4 shrink-0" />
-              <span className="hidden sm:inline">Home</span>
+              <Home className="h-3.5 w-3.5" />
+              <span>Home</span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateModule('english')}
-              className={`min-h-[40px] inline-flex items-center rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
                 activeModule === 'english'
-                  ? 'bg-slate-800 text-white'
+                  ? 'bg-slate-800 text-emerald-400'
                   : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
               }`}
             >
-              English
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>English</span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateModule('screenwriting')}
-              className={`min-h-[40px] inline-flex items-center rounded-xl px-2.5 sm:px-3 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
                 activeModule === 'screenwriting'
-                  ? 'bg-slate-800 text-white'
+                  ? 'bg-slate-800 text-emerald-400'
                   : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
               }`}
             >
-              Сценаристика
+              <Feather className="h-3.5 w-3.5" />
+              <span>Screenwriting</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateModule('notes')}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
+                activeModule === 'notes'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>Notes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateModule('progress')}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
+                activeModule === 'progress'
+                  ? 'bg-slate-800 text-emerald-400'
+                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+              }`}
+            >
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>Progress</span>
             </button>
           </nav>
 
-          {/* Right: Нотатки (icon), Прогрес (icon), ⚙️ (gear icon ONLY, no label), '+' Quick Add */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Right: Notifications Bell + Cloud sync dot + Desktop Gear icon */}
+          <div className="flex items-center gap-2 shrink-0">
+            {dashboard && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifQuickStatus(null);
+                  setShowNotifQuickModal(true);
+                }}
+                aria-label="Word reminders & notifications"
+                title="Word reminders"
+                className={`relative min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+                  currentNotifSettings.enabled
+                    ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-900/50'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Bell className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">
+                  {currentNotifSettings.enabled ? 'Alerts On' : 'Alerts'}
+                </span>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    currentNotifSettings.enabled ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+              </button>
+            )}
+
             <span
               title={
                 cloud === 'online'
-                  ? 'Синхронізація з Firebase активна'
+                  ? 'Firebase cloud sync active'
                   : cloud === 'connecting'
-                    ? 'Підключення…'
-                    : 'Автономний локальний режим'
+                    ? 'Connecting...'
+                    : 'Offline local mode'
               }
-              className={`hidden md:inline-block h-2 w-2 rounded-full mr-1 ${
+              className={`h-2 w-2 rounded-full ${
                 cloud === 'online'
                   ? 'bg-emerald-400'
                   : cloud === 'connecting'
@@ -381,101 +529,134 @@ export default function App() {
                     : 'bg-amber-400'
               }`}
             />
-
-            <button
-              type="button"
-              onClick={() => navigateModule('notes')}
-              aria-label="Нотатки"
-              title="Нотатки"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
-                activeModule === 'notes'
-                  ? 'bg-slate-800 text-emerald-400'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <FileText className="h-4.5 w-4.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateModule('progress')}
-              aria-label="Прогрес"
-              title="Прогрес"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
-                activeModule === 'progress'
-                  ? 'bg-slate-800 text-emerald-400'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <TrendingUp className="h-4.5 w-4.5" />
-            </button>
-
-            {/* STRICTLY GEAR ICON ONLY, NO LABEL */}
             <button
               type="button"
               onClick={() => navigateModule('settings')}
-              aria-label="Налаштування"
-              title="Налаштування"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl transition-colors ${
+              aria-label="Settings"
+              title="Settings"
+              className={`hidden lg:inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl transition-colors ${
                 activeModule === 'settings'
                   ? 'bg-slate-800 text-emerald-400'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Settings className="h-4.5 w-4.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setQuickAddOpen(true)}
-              aria-label="Швидке додавання"
-              title="Додати слово / нотатку / посилання / завдання"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-emerald-700 text-white hover:bg-emerald-600 transition-colors shrink-0"
-            >
-              <Plus className="h-5 w-5" />
+              <Settings className="h-4 w-4" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Clickable In-App Word Reminder Banner */}
+      {/* Interactive Word-to-Repeat Pop-Up Card */}
       {inAppReminder && (
         <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-3">
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-700/70 bg-emerald-950/60 px-4 py-3 shadow-lg">
-            <button
-              type="button"
-              onClick={() => openWordFromNotification(inAppReminder.word.id)}
-              className="min-w-0 flex-1 flex items-center gap-3 text-left"
-            >
-              <Bell className="h-5 w-5 text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-white truncate">
-                  {inAppReminder.word.en}
-                  {inAppReminder.showTranslation ? ` — ${inAppReminder.word.uk}` : ''}
-                </p>
-                <p className="text-xs text-emerald-300">Натисніть, щоб повторити</p>
+          <div className="rounded-2xl border border-emerald-600/70 bg-slate-900 p-3.5 sm:p-4 shadow-xl space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="mt-0.5 inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
+                  <BellRing className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    Word to Repeat
+                  </p>
+                  <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                    <p className="text-base sm:text-lg font-bold text-white break-words">
+                      {inAppReminder.word.en}
+                    </p>
+                    {inAppReminder.word.ipa && (
+                      <span className="font-mono-script text-xs sm:text-sm text-emerald-300">
+                        {inAppReminder.word.ipa}
+                      </span>
+                    )}
+                  </div>
+                  {inAppReminder.showTranslation ? (
+                    <p className="mt-1 text-sm font-medium text-slate-200 break-words">
+                      {inAppReminder.word.uk}
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInAppReminder((prev) =>
+                          prev ? { ...prev, showTranslation: true } : prev
+                        )
+                      }
+                      className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                      Show translation
+                    </button>
+                  )}
+                </div>
               </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInAppReminder(null)}
-              aria-label="Закрити нагадування"
-              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    speakEnglishWord(
+                      inAppReminder.word.en,
+                      dashboard?.user.accent || 'US',
+                      inAppReminder.word.audioUrl
+                    )
+                  }
+                  aria-label={`Speak ${inAppReminder.word.en}`}
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-emerald-400"
+                >
+                  <Volume2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInAppReminder(null)}
+                  aria-label="Dismiss reminder"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={processingReminderWord}
+                onClick={() => void handleReminderWordAction(1)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-amber-700/70 bg-amber-950/40 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-900/50 disabled:opacity-50"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                Repeat later · Next
+              </button>
+              <button
+                type="button"
+                disabled={processingReminderWord}
+                onClick={() => void handleReminderWordAction(4)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Got it
+              </button>
+              <button
+                type="button"
+                onClick={() => openWordFromNotification(inAppReminder.word.id)}
+                className="ml-auto min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                Open Card
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {allWordsDoneNotice && (
-        <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-3">
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs text-slate-200">
-            <span>На сьогодні все повторено — активних невивчених слів для нагадувань немає.</span>
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 pt-2.5">
+          <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs text-slate-200">
+            <span>All words reviewed today — add or unmark words to trigger repeat reminders.</span>
             <button
               type="button"
               onClick={() => setAllWordsDoneNotice(false)}
               className="text-slate-400 hover:text-white"
+              aria-label="Close notice"
             >
               <X className="h-4 w-4" />
             </button>
@@ -484,16 +665,16 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-3 sm:px-6 py-4 sm:py-6">
+      <main className="mx-auto max-w-7xl px-3 sm:px-6 py-3 sm:py-5">
         {dashError && (
-          <div className="mb-5 rounded-xl border border-rose-900 bg-rose-950/60 px-4 py-3 text-sm text-rose-200">
+          <div className="mb-4 rounded-xl border border-rose-900 bg-rose-950/60 px-3.5 py-2.5 text-xs text-rose-200">
             {dashError}
           </div>
         )}
 
         {loadingDash && !dashboard ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-sm text-slate-400">
-            Завантаження щоденного плану...
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-xs text-slate-400">
+            Loading daily plan...
           </div>
         ) : dashboard ? (
           <>
@@ -503,6 +684,14 @@ export default function App() {
                 onOpenTrack={openTrackFromHome}
                 onRefresh={fetchDashboard}
                 onOpenDeveloperWindow={() => setDevWindowOpen(true)}
+              />
+            )}
+
+            {activeModule === 'home' && homeSubTrack === 'yoga' && (
+              <YogaWorkspace
+                dashboard={dashboard}
+                onBack={() => setHomeSubTrack(null)}
+                onRefresh={fetchDashboard}
               />
             )}
 
@@ -531,9 +720,7 @@ export default function App() {
                 onClearFocusedWord={() => setFocusedWordId(null)}
                 initialLessonId={deepLinkLessonId}
                 initialTab={englishInnerTab}
-                refreshSignal={refreshSignal}
                 onRefresh={fetchDashboard}
-                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
               />
             )}
 
@@ -544,7 +731,7 @@ export default function App() {
               />
             )}
 
-            {activeModule === 'notes' && <NotesView refreshSignal={refreshSignal} />}
+            {activeModule === 'notes' && <NotesView />}
 
             {activeModule === 'progress' && (
               <ProgressView dashboard={dashboard} onRefresh={fetchDashboard} />
@@ -566,18 +753,262 @@ export default function App() {
         ) : null}
       </main>
 
-      {quickAddOpen && dashboard && (
-        <QuickAddContextModal
-          defaultKind={contextQuickAddKind()}
-          defaultDate={dashboard.today}
-          defaultNoteCategory={activeModule === 'screenwriting' ? 'screenwriting' : 'english'}
-          onClose={() => setQuickAddOpen(false)}
-          onSaved={() => {
-            setRefreshSignal((s) => s + 1);
-            void fetchDashboard();
-          }}
-        />
+      {/* Quick Word Reminders Modal */}
+      {showNotifQuickModal && dashboard && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+                  <Bell className="h-4 w-4" />
+                </span>
+                <div>
+                  <h2 className="text-base font-bold text-slate-50">Word Reminders</h2>
+                  <p className="text-xs text-slate-400">
+                    Pop up priority words to repeat on schedule
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotifQuickModal(false)}
+                aria-label="Close reminders modal"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+              <div>
+                <p className="text-sm font-semibold text-slate-100">
+                  {currentNotifSettings.enabled ? 'Reminders Connected' : 'Connect Reminders'}
+                </p>
+                <p className="text-xs text-slate-400">
+                  Browser permission: {getBrowserNotificationPermission()}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={notifConnecting}
+                onClick={() =>
+                  void updateQuickNotifSettings(
+                    { enabled: !currentNotifSettings.enabled },
+                    !currentNotifSettings.enabled
+                  )
+                }
+                className={`min-h-[38px] rounded-xl px-4 text-xs font-bold transition-colors shrink-0 ${
+                  currentNotifSettings.enabled
+                    ? 'bg-emerald-700 text-white hover:bg-emerald-600'
+                    : 'bg-slate-100 text-slate-900 hover:bg-white'
+                }`}
+              >
+                {currentNotifSettings.enabled ? 'On' : 'Enable'}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-300">Interval</p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[15, 30, 60, 120].map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    disabled={notifConnecting}
+                    onClick={() =>
+                      void updateQuickNotifSettings({ intervalMinutes: mins, enabled: true })
+                    }
+                    className={`min-h-[36px] rounded-xl text-xs font-semibold tabular-nums transition-colors ${
+                      currentNotifSettings.intervalMinutes === mins
+                        ? 'bg-emerald-700 text-white'
+                        : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {mins >= 60 ? `${mins / 60}h` : `${mins}m`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={notifConnecting}
+              onClick={() =>
+                void updateQuickNotifSettings({
+                  showTranslationInNotification:
+                    !currentNotifSettings.showTranslationInNotification,
+                })
+              }
+              className="w-full flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-left"
+            >
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-200">
+                {currentNotifSettings.showTranslationInNotification ? (
+                  <Eye className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <EyeOff className="h-4 w-4 text-slate-400" />
+                )}
+                Show translation immediately
+              </span>
+              <span className="text-xs font-bold text-emerald-400">
+                {currentNotifSettings.showTranslationInNotification ? 'On' : 'Hidden'}
+              </span>
+            </button>
+
+            {notifQuickStatus && (
+              <p className="text-xs font-medium text-emerald-400">{notifQuickStatus}</p>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowNotifQuickModal(false);
+                  await runReminderCheck(true);
+                }}
+                className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-600"
+              >
+                <BellRing className="h-4 w-4" />
+                Pop Up Word Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifQuickModal(false);
+                  navigateModule('settings');
+                }}
+                className="min-h-[42px] rounded-xl border border-slate-700 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+              >
+                More Settings
+              </button>
+            </div>
+          </div>
+        </div>
       )}
+
+      {/* Mobile & Tablet Bottom Tab Bar */}
+      <nav
+        aria-label="Bottom tab bar"
+        className="fixed bottom-0 left-0 right-0 z-50 lg:hidden border-t border-slate-700/80 bg-slate-900/95 backdrop-blur-lg shadow-[0_-6px_24px_rgba(0,0,0,0.45)] pb-safe"
+      >
+        <div className="grid grid-cols-6 h-16 px-1.5 items-center">
+          <button
+            type="button"
+            onClick={() => navigateModule('home')}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-semibold transition-colors ${
+              activeModule === 'home' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule === 'home'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <Home className="h-5 w-5" />
+            </span>
+            <span>Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateModule('english')}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-semibold transition-colors ${
+              activeModule === 'english' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule === 'english'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <BookOpen className="h-5 w-5" />
+            </span>
+            <span>English</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateModule('screenwriting')}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-semibold transition-colors ${
+              activeModule === 'screenwriting'
+                ? 'text-emerald-400'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule === 'screenwriting'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <Feather className="h-5 w-5" />
+            </span>
+            <span>Script</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateModule('notes')}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-semibold transition-colors ${
+              activeModule === 'notes' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule === 'notes'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <FileText className="h-5 w-5" />
+            </span>
+            <span>Notes</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateModule('progress')}
+            className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[11px] font-semibold transition-colors ${
+              activeModule === 'progress' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl px-2.5 py-1 transition-colors ${
+                activeModule === 'progress'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <TrendingUp className="h-5 w-5" />
+            </span>
+            <span>Progress</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateModule('settings')}
+            aria-label="Settings"
+            title="Settings"
+            className={`flex items-center justify-center min-h-[48px] transition-colors ${
+              activeModule === 'settings' ? 'text-emerald-400' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center rounded-xl p-2 transition-colors ${
+                activeModule === 'settings'
+                  ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                  : ''
+              }`}
+            >
+              <Settings className="h-5 w-5" />
+            </span>
+          </button>
+        </div>
+      </nav>
 
       <DeveloperWindowModal
         isOpen={devWindowOpen}

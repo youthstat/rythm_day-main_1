@@ -401,6 +401,12 @@ export interface ScreenwritingDayRecord {
   analysis: string;
   result: string;
   nextDayPlan: string;
+  pagesWritten?: number;
+  plannedPages?: number;
+  workedWell?: string;
+  didNotWork?: string;
+  sceneTurnNote?: string;
+  yesterdayPlanStatus?: 'pending' | 'partial' | 'done';
   updatedAt: string;
 }
 

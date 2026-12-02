@@ -16,7 +16,7 @@ import {
 import {
   BookOpenCheck,
   CheckCircle2,
-  Code2,
+  Dumbbell,
   Lightbulb,
   Plus,
   Search,
@@ -29,19 +29,21 @@ interface GrammarPracticeTabProps {
   completedRuleIds: string[];
   tutorHistory: TutorFeedbackItem[];
   onRefresh: () => void;
-  onOpenDeveloperWindow: () => void;
+  onOpenDeveloperWindow?: () => void;
+  mode?: 'rules' | 'practice';
+  onRequestModeSwitch?: (nextMode: 'rules' | 'practice') => void;
 }
 
 type CategoryFilter = 'all' | 'feedback' | GrammarCategory;
 
 const FILTER_OPTIONS: Array<{ id: CategoryFilter; label: string }> = [
-  { id: 'all', label: 'Усі правила (22)' },
-  { id: 'feedback', label: 'За фідбеком репетитора' },
-  { id: 'Базова точність', label: 'Базова точність' },
-  { id: 'Дієслова й часи', label: 'Дієслова й часи' },
-  { id: 'Питання й структура', label: 'Питання й структура' },
-  { id: 'Артиклі й іменники', label: 'Артиклі й іменники' },
-  { id: 'Прийменники й лексика B2→C1', label: 'Прийменники й лексика B2→C1' },
+  { id: 'all', label: 'All (22)' },
+  { id: 'feedback', label: 'Tutor Focus' },
+  { id: 'Базова точність', label: 'Core Accuracy' },
+  { id: 'Дієслова й часи', label: 'Verbs & Tenses' },
+  { id: 'Питання й структура', label: 'Questions' },
+  { id: 'Артиклі й іменники', label: 'Articles & Nouns' },
+  { id: 'Прийменники й лексика B2→C1', label: 'Prepositions & B2→C1' },
 ];
 
 function normalizeEnglishAnswer(s: string): string {
@@ -59,14 +61,23 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
   tutorHistory,
   onRefresh,
   onOpenDeveloperWindow,
+  mode,
+  onRequestModeSwitch,
 }) => {
-  const [viewMode, setViewMode] = useState<'trainers' | 'rules'>('trainers');
-  const [trainerTab, setTrainerTab] = useState<SpecializedTrainerId>('articles');
+  const [internalMode, setInternalMode] = useState<'rules' | 'practice'>(mode ?? 'rules');
+  const activeMode = mode ?? internalMode;
+  const setViewMode = (next: 'rules' | 'practice') => {
+    setInternalMode(next);
+    onRequestModeSwitch?.(next);
+  };
+
+  const [practiceSubTab, setPracticeSubTab] = useState<'trainers' | 'rule_drills'>('trainers');
+  const [trainerTab] = useState<SpecializedTrainerId>('articles');
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [search, setSearch] = useState('');
   const [selectedRuleId, setSelectedRuleId] = useState<string>(DETAILED_GRAMMAR_RULES[0].id);
 
-  // Interactive drill state
+  // Interactive drill state (rendered strictly inside activeMode === 'practice')
   const [mcqPicked, setMcqPicked] = useState<Record<string, string>>({});
   const [fixInputs, setFixInputs] = useState<Record<string, string>>({});
   const [fixChecked, setFixChecked] = useState<Record<string, { ok: boolean; expected: string }>>({});
@@ -161,7 +172,11 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
     }));
   };
 
-  const handleProposeToDeveloper = async (e?: React.FormEvent, presetTitle?: string, presetDetails?: string) => {
+  const handleProposeToDeveloper = async (
+    e?: React.FormEvent,
+    presetTitle?: string,
+    presetDetails?: string
+  ) => {
     if (e) e.preventDefault();
     const title = (presetTitle ?? proposeTitle).trim();
     if (!title) return;
@@ -172,53 +187,50 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
         method: 'POST',
         body: JSON.stringify({
           title,
-          category: 'Граматика',
+          category: 'Grammar',
           details: (presetDetails ?? proposeDetails).trim() || undefined,
           source: 'grammar_tab',
         }),
       });
-      setProposeNotice(`Записано в базу розробника: «${title}»`);
+      setProposeNotice(`Saved to developer log: "${title}"`);
       if (!presetTitle) {
         setProposeTitle('');
         setProposeDetails('');
         setProposeOpen(false);
       }
     } catch (err: unknown) {
-      setProposeNotice(err instanceof Error ? err.message : 'Помилка збереження');
+      setProposeNotice(err instanceof Error ? err.message : 'Save error');
     } finally {
       setProposeSaving(false);
     }
   };
 
   return (
-    <div className="space-y-5">
-      {/* Summary & Action Toolbar */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      {/* Header Toolbar */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            <h2 className="text-lg font-bold text-slate-50">
-              Детальна граматика, лайфхаки й практика (A2→C1)
+            <h2 className="text-sm sm:text-base font-bold text-slate-50">
+              {activeMode === 'rules'
+                ? 'Grammar Explanations & Rules (A2→C1)'
+                : 'Grammar Practice & Drills'}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-              Опрацьовано {completedRuleIds.length} з {DETAILED_GRAMMAR_RULES.length} правил · Пов’язано з фідбеком:{' '}
+            <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+              Completed {completedRuleIds.length}/{DETAILED_GRAMMAR_RULES.length} rules · Tutor matches:{' '}
               {feedbackMatchedRules.length}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
+              type="button"
               onClick={() => setProposeOpen((v) => !v)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-600/70 px-3.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/40 whitespace-nowrap"
+              title="Propose module"
+              className="min-h-[34px] inline-flex items-center gap-1 rounded-xl border border-emerald-600/70 px-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/40 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
-              Запропонувати блок розробнику
-            </button>
-            <button
-              onClick={onOpenDeveloperWindow}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Code2 className="h-3.5 w-3.5 text-emerald-400" />
-              Вікно розробника
+              Propose
             </button>
           </div>
         </div>
@@ -226,75 +238,75 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
         {proposeOpen && (
           <form
             onSubmit={(e) => void handleProposeToDeveloper(e)}
-            className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-2.5"
+            className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2"
           >
-            <p className="text-xs font-semibold text-slate-200">
-              Записати у базу, який новий граматичний блок або тренажер треба створити розробнику:
-            </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 value={proposeTitle}
                 onChange={(e) => setProposeTitle(e.target.value)}
-                placeholder="Наприклад: Тренажер артиклів у географічних назвах..."
-                className="flex-1 min-h-[40px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-sm text-slate-100"
+                placeholder="New grammar drill or rule topic..."
+                className="flex-1 min-h-[36px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
               />
               <input
                 value={proposeDetails}
                 onChange={(e) => setProposeDetails(e.target.value)}
-                placeholder="Короткий коментар (необов’язково)"
-                className="sm:w-64 min-h-[40px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-200"
+                placeholder="Note (optional)"
+                className="sm:w-52 min-h-[36px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-200"
               />
               <button
                 type="submit"
                 disabled={proposeSaving || !proposeTitle.trim()}
-                className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60 whitespace-nowrap"
+                className="min-h-[36px] rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60 whitespace-nowrap"
               >
-                {proposeSaving ? 'Запис...' : 'Записати в базу'}
+                {proposeSaving ? 'Saving...' : 'Save'}
               </button>
             </div>
           </form>
         )}
 
         {proposeNotice && (
-          <p className="rounded-xl border border-emerald-900 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-300">
+          <p className="rounded-xl border border-emerald-900 bg-emerald-950/40 px-3 py-1.5 text-[11px] font-semibold text-emerald-300">
             {proposeNotice}
           </p>
         )}
 
-        {/* Mode Switcher: 5 Specialized Trainers vs 22 Detailed Rules */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => setViewMode('trainers')}
-              className={`min-h-[38px] rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-                viewMode === 'trainers'
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:text-slate-100'
-              }`}
-            >
-              5 спеціалізованих тренажерів (Артиклі · Past · to be · Пари · Прийменники)
-            </button>
-            <button
-              onClick={() => setViewMode('rules')}
-              className={`min-h-[38px] rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-                viewMode === 'rules'
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:text-slate-100'
-              }`}
-            >
-              Усі {DETAILED_GRAMMAR_RULES.length} детальних правил і лайфхаків
-            </button>
-          </div>
+        {/* Rules vs Practice Toggle (when not controlled strictly or as explicit switch) */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setViewMode('rules')}
+            className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              activeMode === 'rules'
+                ? 'bg-emerald-700 text-white'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <BookOpenCheck className="h-3.5 w-3.5" />
+            Rules & Explanations
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('practice')}
+            className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              activeMode === 'practice'
+                ? 'bg-emerald-700 text-white'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Dumbbell className="h-3.5 w-3.5" />
+            Practice & Drills
+          </button>
         </div>
 
-        {viewMode === 'rules' && (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-800">
-            <div className="flex flex-wrap gap-1.5">
+        {/* Category Filter & Search */}
+        {(activeMode === 'rules' || practiceSubTab === 'rule_drills') && (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap gap-1">
               {FILTER_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   onClick={() => setFilter(opt.id)}
-                  className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     filter === opt.id
                       ? 'bg-emerald-700 text-white'
                       : 'bg-slate-800 text-slate-300 hover:text-slate-100'
@@ -305,376 +317,467 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
               ))}
             </div>
 
-            <div className="relative sm:w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
+            <div className="relative sm:w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Пошук правила або лайфхаку..."
-                className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-8 pr-3 text-xs text-slate-100"
+                placeholder="Search rules..."
+                className="min-h-[34px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-8 pr-2.5 text-xs text-slate-100"
               />
             </div>
           </div>
         )}
       </div>
 
-      {viewMode === 'trainers' && (
-        <SpecializedGrammarTrainers
-          accent={accent}
-          completedRuleIds={completedRuleIds}
-          onRefresh={onRefresh}
-          initialTrainer={trainerTab}
-          key={trainerTab}
-        />
-      )}
-
-      {/* Tutor Feedback Rules Strip */}
-      {tutorRulesList.length > 0 && (
-        <section className="rounded-2xl border border-emerald-900/60 bg-emerald-950/20 p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-emerald-400" />
-              <h3 className="text-sm font-bold text-emerald-200">
-                Правила з твого останнього фідбеку репетитора ({tutorRulesList.length})
-              </h3>
-            </div>
-            <span className="text-xs text-slate-400">Автоматично оновлюється при додаванні фідбеку</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {tutorRulesList.slice(0, 6).map((tr, i) => (
-              <div
-                key={i}
-                className="rounded-xl border border-slate-800 bg-slate-900/90 p-3.5 space-y-1.5 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-bold text-slate-100">{tr.titleUk}</p>
-                  <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">{tr.date}</span>
+      {/* ========================================================= */}
+      {/* VIEW 1: PURE EXPLANATIONS & RULES ONLY (NO EXERCISES!)    */}
+      {/* ========================================================= */}
+      {activeMode === 'rules' && (
+        <div className="space-y-4">
+          {tutorRulesList.length > 0 && (
+            <section className="rounded-2xl border border-emerald-900/60 bg-emerald-950/20 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                  <h3 className="text-xs font-bold text-emerald-200">
+                    Rules from Tutor Feedback ({tutorRulesList.length})
+                  </h3>
                 </div>
-                {tr.wrongEn && tr.wrongEn !== '—' && (
-                  <p>
-                    <span className="text-rose-300">✗ {tr.wrongEn}</span>{' '}
-                    <span className="text-slate-500">→</span>{' '}
-                    <span className="font-semibold text-emerald-400">✓ {tr.betterEn}</span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {tutorRulesList.slice(0, 4).map((tr, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 space-y-1 text-[11px]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-bold text-slate-100">{tr.titleUk}</p>
+                      <span className="text-[10px] text-slate-500 shrink-0 tabular-nums">
+                        {tr.date}
+                      </span>
+                    </div>
+                    {tr.wrongEn && tr.wrongEn !== '—' && (
+                      <p>
+                        <span className="text-rose-300">✗ {tr.wrongEn}</span>{' '}
+                        <span className="text-slate-500">→</span>{' '}
+                        <span className="font-semibold text-emerald-400">✓ {tr.betterEn}</span>
+                      </p>
+                    )}
+                    {tr.ruleUk && <p className="text-slate-300 leading-relaxed">{tr.ruleUk}</p>}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Rule List */}
+            <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-3 space-y-1.5 max-h-[560px] overflow-y-auto">
+              {filteredRules.length === 0 ? (
+                <p className="p-4 text-xs text-slate-400 text-center">No matching rules.</p>
+              ) : (
+                filteredRules.map((rule) => {
+                  const selected = activeRule.id === rule.id;
+                  const done = completedSet.has(rule.id);
+                  const fromFb = feedbackMatchedIdSet.has(rule.id);
+                  return (
+                    <button
+                      key={rule.id}
+                      onClick={() => setSelectedRuleId(rule.id)}
+                      className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
+                        selected
+                          ? 'border-emerald-500 bg-emerald-950/35'
+                          : 'border-slate-800/80 hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-slate-400">
+                          {rule.level} · {rule.category}
+                          {fromFb ? ' · Feedback' : ''}
+                        </span>
+                        {done && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                      </div>
+                      <p className="mt-0.5 text-xs font-semibold text-slate-100 leading-snug">
+                        {rule.titleUk}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </aside>
+
+            {/* Pure Rule Card (No exercises here!) */}
+            <section className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div>
+                  <p className="text-[11px] text-emerald-400 font-medium">
+                    {activeRule.level} · {activeRule.category}
                   </p>
-                )}
-                {tr.ruleUk && <p className="text-slate-300 leading-relaxed">{tr.ruleUk}</p>}
-                {tr.drillEn && (
-                  <p className="text-slate-400">
-                    <strong className="text-slate-200">Drill:</strong> {tr.drillEn}
+                  <h3 className="mt-0.5 text-base sm:text-lg font-bold text-slate-50 leading-snug">
+                    {activeRule.titleUk}
+                  </h3>
+                  <p className="mt-1.5 font-mono text-xs text-emerald-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 inline-block">
+                    {activeRule.shortFormulaEn}
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => {
+                    setPracticeSubTab('rule_drills');
+                    setViewMode('practice');
+                  }}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700/90 px-3 text-[11px] font-semibold text-white hover:bg-emerald-600 whitespace-nowrap shrink-0"
+                >
+                  <Dumbbell className="h-3.5 w-3.5" />
+                  Practice Rule ({activeRule.exercises.length})
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1">
+                  <p className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+                    <BookOpenCheck className="h-3.5 w-3.5 text-emerald-400" />
+                    Core Rule
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                    {activeRule.ruleSummaryUk}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1">
+                    <p className="text-[11px] font-bold text-amber-300">Why it is tricky</p>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {activeRule.whyHardForUkrainiansUk}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-3.5 space-y-1">
+                    <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                      <Lightbulb className="h-3.5 w-3.5 text-emerald-400" />
+                      Memory Lifehack
+                    </p>
+                    <p className="text-xs text-slate-200 leading-relaxed">
+                      {activeRule.lifehackUk}
+                    </p>
+                  </div>
+                </div>
+
+                {activeRule.speakingTipUk && (
+                  <p className="text-xs text-slate-300 bg-slate-950/40 rounded-xl border border-slate-800 px-3.5 py-2.5">
+                    <strong className="text-slate-100">Speaking Tip:</strong>{' '}
+                    {activeRule.speakingTipUk}
                   </p>
                 )}
               </div>
-            ))}
+
+              {activeRule.wrongRightPairs.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-slate-300">Wrong vs Right</p>
+                  <div className="overflow-x-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-950 text-slate-400 text-[11px]">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">Wrong (✗)</th>
+                          <th className="px-3 py-2 font-semibold">Right (✓)</th>
+                          <th className="px-2.5 py-2 font-semibold text-right">Audio</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {activeRule.wrongRightPairs.map((pair, idx) => (
+                          <tr key={idx} className="bg-slate-900/50">
+                            <td className="px-3 py-2 text-rose-300">{pair.wrong}</td>
+                            <td className="px-3 py-2">
+                              <span className="font-semibold text-emerald-300">{pair.right}</span>
+                              {pair.noteUk && (
+                                <span className="block text-[10px] text-slate-400 mt-0.5">
+                                  {pair.noteUk}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2 text-right">
+                              <button
+                                onClick={() => speakEnglishWord(pair.right.split('/')[0].trim(), accent)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700"
+                                aria-label={`Speak ${pair.right}`}
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {activeRule.referenceTable && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-slate-300">
+                    {activeRule.referenceTable.titleUk}
+                  </p>
+                  <div className="overflow-x-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-950 text-slate-400 text-[11px]">
+                        <tr>
+                          {activeRule.referenceTable.headers.map((h, i) => (
+                            <th key={i} className="px-3 py-2 font-semibold">
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {activeRule.referenceTable.rows.map((row, rIdx) => (
+                          <tr key={rIdx} className="bg-slate-900/40">
+                            {row.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className={`px-3 py-1.5 ${
+                                  cIdx === 0
+                                    ? 'font-semibold text-slate-100'
+                                    : cIdx === 1
+                                      ? 'text-emerald-300 font-medium'
+                                      : 'text-slate-300'
+                                }`}
+                              >
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              <button
+                onClick={handleToggleRuleComplete}
+                disabled={completing}
+                className={`w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors ${
+                  isRuleDone
+                    ? 'border border-emerald-700 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/70'
+                    : 'bg-emerald-700 text-white hover:bg-emerald-600'
+                }`}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {completing
+                  ? 'Saving...'
+                  : isRuleDone
+                    ? 'Rule Studied ✓ (click to undo)'
+                    : 'Mark Rule Studied'}
+              </button>
+            </section>
           </div>
-        </section>
+        </div>
       )}
 
-      {/* Main 2-Column Grammar Detail & Practice View */}
-      {viewMode === 'rules' && (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Rule List */}
-        <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-3.5 space-y-1.5 max-h-[760px] overflow-y-auto">
-          {filteredRules.length === 0 ? (
-            <p className="p-4 text-xs text-slate-400 text-center">
-              За цим запитом правил не знайдено.
-            </p>
-          ) : (
-            filteredRules.map((rule) => {
-              const selected = activeRule.id === rule.id;
-              const done = completedSet.has(rule.id);
-              const fromFb = feedbackMatchedIdSet.has(rule.id);
-              return (
-                <button
-                  key={rule.id}
-                  onClick={() => setSelectedRuleId(rule.id)}
-                  className={`w-full rounded-xl border p-3 text-left transition-colors ${
-                    selected
-                      ? 'border-emerald-500 bg-emerald-950/35'
-                      : 'border-slate-800/80 hover:bg-slate-800/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-400">
-                      {rule.level} · {rule.category}
-                      {fromFb ? ' · з фідбеку' : ''}
-                    </span>
-                    {done && <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />}
-                  </div>
-                  <p className="mt-1 text-xs sm:text-sm font-semibold text-slate-100 leading-snug">
-                    {rule.titleUk}
-                  </p>
-                </button>
-              );
-            })
-          )}
-        </aside>
-
-        {/* Active Rule Deep Dive + Lifehacks + Interactive Practice */}
-        <section className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-xs text-emerald-400 font-medium">
-                {activeRule.level} · {activeRule.category}
-                {feedbackMatchedIdSet.has(activeRule.id) ? ' · актуально за фідбеком репетитора' : ''}
-              </p>
-              <h3 className="mt-1 text-xl font-bold text-slate-50 leading-snug">
-                {activeRule.titleUk}
-              </h3>
-              <p className="mt-2 font-mono text-xs sm:text-sm text-emerald-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 inline-block">
-                {activeRule.shortFormulaEn}
-              </p>
-            </div>
-
+      {/* ========================================================= */}
+      {/* VIEW 2: PRACTICE & EXERCISES ONLY                         */}
+      {/* ========================================================= */}
+      {activeMode === 'practice' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1.5">
             <button
-              onClick={() =>
-                void handleProposeToDeveloper(
-                  undefined,
-                  `Поглиблений тренажер: ${activeRule.titleUk}`,
-                  `Створити додатковий блок вправ для правила "${activeRule.titleUk}"`
-                )
-              }
-              className="min-h-[36px] rounded-xl border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              type="button"
+              onClick={() => setPracticeSubTab('trainers')}
+              className={`min-h-[34px] flex-1 sm:flex-none rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                practiceSubTab === 'trainers'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
             >
-              + Блок у базу розробника
+              5 Quick Trainers
+            </button>
+            <button
+              type="button"
+              onClick={() => setPracticeSubTab('rule_drills')}
+              className={`min-h-[34px] flex-1 sm:flex-none rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                practiceSubTab === 'rule_drills'
+                  ? 'bg-emerald-700 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              Rule Drills ({DETAILED_GRAMMAR_RULES.length})
             </button>
           </div>
 
-          {/* Core Rule + Why Hard + Lifehack */}
-          <div className="space-y-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-1.5">
-              <p className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                <BookOpenCheck className="h-4 w-4 text-emerald-400" />
-                Суть правила
-              </p>
-              <p className="text-sm text-slate-200 leading-relaxed">{activeRule.ruleSummaryUk}</p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-1.5">
-                <p className="text-xs font-bold text-amber-300">Чому це складно українцям</p>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  {activeRule.whyHardForUkrainiansUk}
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-4 space-y-1.5">
-                <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                  <Lightbulb className="h-4 w-4 text-emerald-400" />
-                  Лайфхак, як запам’ятати
-                </p>
-                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                  {activeRule.lifehackUk}
-                </p>
-              </div>
-            </div>
-
-            {activeRule.speakingTipUk && (
-              <p className="text-xs text-slate-300 bg-slate-950/40 rounded-xl border border-slate-800 px-4 py-3">
-                <strong className="text-slate-100">Порада для мовлення:</strong>{' '}
-                {activeRule.speakingTipUk}
-              </p>
-            )}
-          </div>
-
-          {/* Wrong vs Right Table */}
-          {activeRule.wrongRightPairs.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-300">Типові помилки (Wrong vs Right)</p>
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-slate-950 text-slate-400 text-xs">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">Неправильно (✗)</th>
-                      <th className="px-4 py-2.5 font-semibold">Правильно (✓)</th>
-                      <th className="px-3 py-2.5 font-semibold text-right">Озвучка</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {activeRule.wrongRightPairs.map((pair, idx) => (
-                      <tr key={idx} className="bg-slate-900/50">
-                        <td className="px-4 py-2.5 text-rose-300">{pair.wrong}</td>
-                        <td className="px-4 py-2.5">
-                          <span className="font-semibold text-emerald-300">{pair.right}</span>
-                          {pair.noteUk && (
-                            <span className="block text-[11px] text-slate-400 mt-0.5">
-                              {pair.noteUk}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <button
-                            onClick={() => speakEnglishWord(pair.right.split('/')[0].trim(), accent)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700"
-                            aria-label={`Озвучити ${pair.right}`}
-                          >
-                            <Volume2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Optional Reference Table (Irregular verbs / Pronouns / Prepositions) */}
-          {activeRule.referenceTable && (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-300">
-                {activeRule.referenceTable.titleUk}
-              </p>
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-slate-950 text-slate-400 text-xs">
-                    <tr>
-                      {activeRule.referenceTable.headers.map((h, i) => (
-                        <th key={i} className="px-4 py-2.5 font-semibold">
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {activeRule.referenceTable.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="bg-slate-900/40">
-                        {row.map((cell, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className={`px-4 py-2 ${
-                              cIdx === 0
-                                ? 'font-semibold text-slate-100'
-                                : cIdx === 1
-                                  ? 'text-emerald-300 font-medium'
-                                  : 'text-slate-300'
-                            }`}
-                          >
-                            {cell}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* Interactive Practice Exercises */}
-          <div className="space-y-3 pt-3 border-t border-slate-800">
-            <h4 className="text-sm font-bold text-slate-100">
-              Інтерактивна практика до правила ({activeRule.exercises.length})
-            </h4>
-
-            {activeRule.exercises.map((ex, idx) => {
-              if (ex.type === 'mcq' && ex.options) {
-                const picked = mcqPicked[ex.id];
-                const ok = picked === ex.correctAnswer;
-                return (
-                  <div
-                    key={ex.id}
-                    className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 space-y-3"
-                  >
-                    <p className="text-xs text-slate-400">
-                      Вправа {idx + 1} · {ex.promptUk}
-                    </p>
-                    <p className="text-sm font-semibold text-slate-100">{ex.questionEn}</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {ex.options.map((opt) => {
-                        const isSelected = picked === opt;
-                        const style = !picked
-                          ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
-                          : opt === ex.correctAnswer
-                            ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
-                            : isSelected
-                              ? 'border-rose-500 bg-rose-950/50 text-rose-200'
-                              : 'border-slate-800 text-slate-400 opacity-60';
-                        return (
-                          <button
-                            key={opt}
-                            onClick={() => setMcqPicked((p) => ({ ...p, [ex.id]: opt }))}
-                            className={`min-h-[42px] rounded-xl border px-3.5 py-2 text-left text-xs font-semibold transition-colors ${style}`}
-                          >
-                            {opt}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {picked && (
-                      <p className={`text-xs leading-relaxed ${ok ? 'text-emerald-400' : 'text-rose-300'}`}>
-                        {ok ? '✓ Правильно! ' : `✗ Правильна відповідь: ${ex.correctAnswer}. `}
-                        {ex.explanationUk}
-                      </p>
-                    )}
-                  </div>
-                );
-              }
-
-              // Fix sentence typing drill
-              const res = fixChecked[ex.id];
-              return (
-                <div
-                  key={ex.id}
-                  className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 space-y-3"
-                >
-                  <p className="text-xs text-slate-400">
-                    Вправа {idx + 1} · {ex.promptUk}
-                  </p>
-                  <p className="text-sm font-semibold text-amber-200">{ex.questionEn}</p>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      value={fixInputs[ex.id] || ''}
-                      onChange={(e) =>
-                        setFixInputs((prev) => ({ ...prev, [ex.id]: e.target.value }))
-                      }
-                      placeholder="Введи виправлене речення англійською..."
-                      className="flex-1 min-h-[42px] rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-sm text-slate-100"
-                    />
+          {practiceSubTab === 'trainers' ? (
+            <SpecializedGrammarTrainers
+              accent={accent}
+              completedRuleIds={completedRuleIds}
+              onRefresh={onRefresh}
+              initialTrainer={trainerTab}
+              key={trainerTab}
+            />
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Rule Picker for Practice */}
+              <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-3 space-y-1.5 max-h-[520px] overflow-y-auto">
+                {filteredRules.map((rule) => {
+                  const selected = activeRule.id === rule.id;
+                  const done = completedSet.has(rule.id);
+                  return (
                     <button
-                      onClick={() => handleCheckFixExercise(ex)}
-                      className="min-h-[42px] rounded-xl bg-slate-100 px-4 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
-                    >
-                      Перевірити
-                    </button>
-                  </div>
-                  {res && (
-                    <div
-                      className={`rounded-lg border p-3 text-xs space-y-1 ${
-                        res.ok
-                          ? 'border-emerald-900 bg-emerald-950/30 text-emerald-200'
-                          : 'border-rose-900 bg-rose-950/30 text-rose-200'
+                      key={rule.id}
+                      onClick={() => setSelectedRuleId(rule.id)}
+                      className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
+                        selected
+                          ? 'border-emerald-500 bg-emerald-950/35'
+                          : 'border-slate-800/80 hover:bg-slate-800/50'
                       }`}
                     >
-                      <p className="font-bold">
-                        {res.ok ? '✓ Точно виправлено!' : `✗ Еталон: ${res.expected}`}
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-slate-400">
+                          {rule.level} · {rule.exercises.length} drills
+                        </span>
+                        {done && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                      </div>
+                      <p className="mt-0.5 text-xs font-semibold text-slate-100 leading-snug">
+                        {rule.titleUk}
                       </p>
-                      <p>{ex.explanationUk}</p>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                    </button>
+                  );
+                })}
+              </aside>
 
-          <button
-            onClick={handleToggleRuleComplete}
-            disabled={completing}
-            className={`w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-colors ${
-              isRuleDone
-                ? 'border border-emerald-700 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/70'
-                : 'bg-emerald-700 text-white hover:bg-emerald-600'
-            }`}
-          >
-            <CheckCircle2 className="h-4 w-4" />
-            {completing
-              ? 'Збереження...'
-              : isRuleDone
-                ? 'Правило опрацьовано ✓ (натисни, щоб зняти відмітку)'
-                : 'Позначити правило вивченим (зарахувати англійську сьогодні)'}
-          </button>
-        </section>
-      </div>
+              {/* Active Rule Interactive Exercises */}
+              <section className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                  <div>
+                    <p className="text-[11px] font-semibold text-emerald-400">{activeRule.shortFormulaEn}</p>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-50">
+                      {activeRule.titleUk}
+                    </h3>
+                  </div>
+                  <button
+                    onClick={() => setViewMode('rules')}
+                    className="min-h-[32px] rounded-xl border border-slate-700 px-3 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
+                  >
+                    Read Rule →
+                  </button>
+                </div>
+
+                {activeRule.exercises.map((ex, idx) => {
+                  if (ex.type === 'mcq' && ex.options) {
+                    const picked = mcqPicked[ex.id];
+                    const ok = picked === ex.correctAnswer;
+                    return (
+                      <div
+                        key={ex.id}
+                        className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 space-y-2.5"
+                      >
+                        <p className="text-[11px] text-slate-400">
+                          Drill {idx + 1} · {ex.promptUk}
+                        </p>
+                        <p className="text-xs sm:text-sm font-semibold text-slate-100">
+                          {ex.questionEn}
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {ex.options.map((opt) => {
+                            const isSelected = picked === opt;
+                            const style = !picked
+                              ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                              : opt === ex.correctAnswer
+                                ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                                : isSelected
+                                  ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                  : 'border-slate-800 text-slate-400 opacity-60';
+                            return (
+                              <button
+                                key={opt}
+                                onClick={() => setMcqPicked((p) => ({ ...p, [ex.id]: opt }))}
+                                className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-left text-xs font-semibold transition-colors ${style}`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {picked && (
+                          <p
+                            className={`text-[11px] leading-relaxed ${
+                              ok ? 'text-emerald-400' : 'text-rose-300'
+                            }`}
+                          >
+                            {ok ? '✓ Correct! ' : `✗ Answer: ${ex.correctAnswer}. `}
+                            {ex.explanationUk}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const res = fixChecked[ex.id];
+                  return (
+                    <div
+                      key={ex.id}
+                      className="rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 space-y-2.5"
+                    >
+                      <p className="text-[11px] text-slate-400">
+                        Drill {idx + 1} · {ex.promptUk}
+                      </p>
+                      <p className="text-xs sm:text-sm font-semibold text-amber-200">
+                        {ex.questionEn}
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          value={fixInputs[ex.id] || ''}
+                          onChange={(e) =>
+                            setFixInputs((prev) => ({ ...prev, [ex.id]: e.target.value }))
+                          }
+                          placeholder="Type corrected English sentence..."
+                          className="flex-1 min-h-[38px] rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                        />
+                        <button
+                          onClick={() => handleCheckFixExercise(ex)}
+                          className="min-h-[38px] rounded-xl bg-slate-100 px-3.5 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
+                        >
+                          Check
+                        </button>
+                      </div>
+                      {res && (
+                        <div
+                          className={`rounded-lg border p-2.5 text-[11px] space-y-1 ${
+                            res.ok
+                              ? 'border-emerald-900 bg-emerald-950/30 text-emerald-200'
+                              : 'border-rose-900 bg-rose-950/30 text-rose-200'
+                          }`}
+                        >
+                          <p className="font-bold">
+                            {res.ok ? '✓ Correct!' : `✗ Answer: ${res.expected}`}
+                          </p>
+                          <p>{ex.explanationUk}</p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <button
+                  onClick={handleToggleRuleComplete}
+                  disabled={completing}
+                  className={`w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors ${
+                    isRuleDone
+                      ? 'border border-emerald-700 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-950/70'
+                      : 'bg-emerald-700 text-white hover:bg-emerald-600'
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {completing
+                    ? 'Saving...'
+                    : isRuleDone
+                      ? 'Rule Completed ✓ (click to undo)'
+                      : 'Mark Rule Completed'}
+                </button>
+              </section>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

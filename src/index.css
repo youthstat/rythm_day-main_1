@@ -9,11 +9,19 @@
 
   html {
     font-family: var(--font-sans);
+    font-size: 14px;
     scroll-behavior: smooth;
+  }
+
+  @media (min-width: 640px) {
+    html {
+      font-size: 15px;
+    }
   }
 
   body {
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    line-height: 1.45;
   }
 
   .tabular-nums {

@@ -82,10 +82,10 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <button
         onClick={install}
-        className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
       >
-        <Download className="h-4 w-4" />
-        Встановити застосунок
+        <Download className="h-3.5 w-3.5" />
+        Install App
       </button>
     );
   }
@@ -95,26 +95,26 @@ export const PWAInstallButton: React.FC = () => {
       <>
         <button
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
         >
-          <Download className="h-4 w-4" />
-          Додати на екран iPhone
+          <Download className="h-3.5 w-3.5" />
+          Add to iPhone Home
         </button>
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Встановлення на iPhone / iPad
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-xl">
+              <h3 className="text-base font-semibold text-slate-100">
+                Install on iPhone / iPad
               </h3>
-              <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                1. Натисніть кнопку <strong>Поділитися</strong> внизу Safari.<br />
-                2. Прогорніть і виберіть <strong>На початковий екран</strong>.
+              <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
+                1. Tap the <strong>Share</strong> button at the bottom of Safari.<br />
+                2. Scroll down and select <strong>Add to Home Screen</strong>.
               </p>
               <button
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 min-h-[44px] w-full rounded-xl bg-slate-900 py-2.5 text-sm font-medium text-white dark:bg-slate-100 dark:text-slate-900"
+                className="mt-4 min-h-[40px] w-full rounded-xl bg-emerald-700 py-2 text-xs font-medium text-white hover:bg-emerald-600"
               >
-                Закрити
+                Close
               </button>
             </div>
           </div>
@@ -131,8 +131,8 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-20 left-4 right-4 z-50 mx-auto max-w-md rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 shadow-lg dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100 md:bottom-6">
-      Офлайн-режим — доступне повторення збережених карток словника.
+    <div className="fixed bottom-20 left-4 right-4 z-50 mx-auto max-w-md rounded-xl border border-amber-800 bg-amber-950 px-3.5 py-2 text-xs font-medium text-amber-100 shadow-lg lg:bottom-6">
+      Offline mode — saved dictionary cards are available for review.
     </div>
   );
 };

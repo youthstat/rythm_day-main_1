@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../lib/api.ts';
 import type { DashboardResponse, SelfDevEntryItem } from '../types/app.ts';
-import { QuickTaskModal } from './QuickAddModals.tsx';
-import { ArrowLeft, CheckCircle2, Circle, Plus, Sparkles, StickyNote, Trash2 } from 'lucide-react';
+import { QuickNoteModal, QuickTaskModal } from './QuickAddModals.tsx';
+import { ArrowLeft, Check, FileText, Plus, Sparkles, StickyNote, Trash2 } from 'lucide-react';
 
 interface SelfDevWorkspaceProps {
   dashboard: DashboardResponse;
@@ -21,6 +21,7 @@ export const SelfDevWorkspace: React.FC<SelfDevWorkspaceProps> = ({
   const [toggling, setToggling] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [showTaskModal, setShowTaskModal] = useState(false);
+  const [showNoteModal, setShowNoteModal] = useState(false);
 
   const loadEntries = async () => {
     const res = await apiFetch<SelfDevEntryItem[]>('/api/self-dev');
@@ -55,17 +56,17 @@ export const SelfDevWorkspace: React.FC<SelfDevWorkspaceProps> = ({
         method: 'POST',
         body: JSON.stringify({
           date: dashboard.today,
-          title: 'Щось нове',
-          category: 'щось нове',
+          title: 'Something New',
+          category: 'self_dev',
           insight: noteText.trim(),
         }),
       });
       setNoteText('');
-      setFeedback('Нотатку збережено і день «Щось нове» позначено виконаним ✓');
+      setFeedback('Note saved.');
       await loadEntries();
       onRefresh();
     } catch (err: unknown) {
-      setFeedback(err instanceof Error ? err.message : 'Помилка збереження');
+      setFeedback(err instanceof Error ? err.message : 'Save error');
     } finally {
       setSaving(false);
     }
@@ -79,127 +80,144 @@ export const SelfDevWorkspace: React.FC<SelfDevWorkspaceProps> = ({
   const doneToday = dashboard.todayPlan.selfDevDone;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
+            type="button"
             onClick={onBack}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-            aria-label="Назад"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800 shrink-0"
+            aria-label="Back"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-4 w-4" />
           </button>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50">
-              Щось нове
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold text-slate-50 truncate">
+              Something New
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {doneToday ? 'Сьогодні виконано ✓' : 'У плані на сьогодні'} · Нотаток за день: {dashboard.todaySelfDevCount}
+            <p className="text-[11px] text-slate-400 tabular-nums">
+              {doneToday ? 'Done' : 'Pending'} · Entries today: {dashboard.todaySelfDevCount}
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => setShowTaskModal(true)}
-          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800"
-        >
-          <Plus className="h-4 w-4" />
-          Додати завдання
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleDone}
+            disabled={toggling}
+            aria-label={doneToday ? 'Completed' : 'Complete'}
+            title={doneToday ? 'Completed' : 'Complete'}
+            className={`h-10 w-10 inline-flex items-center justify-center rounded-full border transition-colors ${
+              doneToday
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-emerald-500 hover:text-emerald-400'
+            }`}
+          >
+            <Check className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTaskModal(true)}
+            aria-label="Add Task"
+            title="Add Task"
+            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNoteModal(true)}
+            aria-label="Add Note"
+            title="Add Note"
+            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+          >
+            <FileText className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* One-tap daily check-in */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <Sparkles className="h-5 w-5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 flex items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <Sparkles className="h-4 w-4 text-emerald-400 mt-0.5 shrink-0" />
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Щоденна відмітка
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              За бажанням можна просто позначити день виконаним або залишити коротку нотатку нижче.
+            <h2 className="text-sm font-bold text-slate-100">Daily Check-in</h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Tap the checkmark when done or jot down a quick discovery below.
             </p>
           </div>
         </div>
         <button
+          type="button"
           onClick={handleToggleDone}
           disabled={toggling}
-          className={`min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl px-5 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+          aria-label="Toggle completed"
+          className={`h-11 w-11 inline-flex items-center justify-center rounded-full border transition-colors shrink-0 ${
             doneToday
-              ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-              : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200'
+              ? 'border-emerald-500 bg-emerald-600 text-white'
+              : 'border-slate-600 bg-slate-950 text-slate-400 hover:border-emerald-500 hover:text-emerald-300'
           }`}
         >
-          {doneToday ? (
-            <>
-              <CheckCircle2 className="h-4 w-4" />
-              Виконано сьогодні ✓ (зняти)
-            </>
-          ) : (
-            <>
-              <Circle className="h-4 w-4" />
-              Позначити: сьогодні було щось нове
-            </>
-          )}
+          <Check className="h-5 w-5" />
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <form
           onSubmit={handleSaveNote}
-          className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4"
+          className="lg:col-span-6 rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3"
         >
           <div className="flex items-center gap-2">
-            <StickyNote className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
-            <h2 className="text-base font-bold">Нотатка</h2>
+            <StickyNote className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-sm font-bold text-slate-100">Discovery Note</h2>
           </div>
 
           <textarea
-            rows={5}
+            rows={4}
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
-            placeholder="Запиши коротку нотатку..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+            placeholder="Write what you learned or tried today..."
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs sm:text-sm text-slate-100"
           />
 
           {feedback && (
-            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">{feedback}</p>
+            <p className="text-xs font-medium text-emerald-400">{feedback}</p>
           )}
 
           <button
             type="submit"
             disabled={saving || !noteText.trim()}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900"
+            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
           >
-            <CheckCircle2 className="h-4 w-4" />
-            {saving ? 'Збереження...' : 'Зберегти нотатку'}
+            <Check className="h-4 w-4" />
+            {saving ? 'Saving...' : 'Save Note'}
           </button>
         </form>
 
-        <div className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-3">
-          <h2 className="text-base font-bold">Мої нотатки ({entries.length})</h2>
+        <div className="lg:col-span-6 rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+          <h2 className="text-sm font-bold text-slate-100">My Entries ({entries.length})</h2>
           {entries.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              Нотаток поки немає.
-            </p>
+            <p className="text-xs text-slate-400">No entries yet.</p>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {entries.map((entry) => (
                 <article
                   key={entry.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60 space-y-1.5"
+                  className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs text-slate-500 tabular-nums">{entry.date}</p>
+                    <p className="text-[11px] text-slate-400 tabular-nums">{entry.date}</p>
                     <button
+                      type="button"
                       onClick={() => handleDelete(entry.id)}
-                      className="p-1.5 text-slate-400 hover:text-rose-600"
-                      aria-label="Видалити нотатку"
+                      className="p-1 text-slate-400 hover:text-rose-400"
+                      aria-label="Delete note"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                  <p className="text-xs sm:text-sm text-slate-200 whitespace-pre-wrap">
                     {entry.insight}
                   </p>
                 </article>
@@ -214,6 +232,14 @@ export const SelfDevWorkspace: React.FC<SelfDevWorkspaceProps> = ({
           defaultDate={dashboard.today}
           defaultTrack="self_dev"
           onClose={() => setShowTaskModal(false)}
+          onSaved={onRefresh}
+        />
+      )}
+      {showNoteModal && (
+        <QuickNoteModal
+          defaultDate={dashboard.today}
+          defaultTrack="self_dev"
+          onClose={() => setShowNoteModal(false)}
           onSaved={onRefresh}
         />
       )}

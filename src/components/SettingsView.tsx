@@ -54,9 +54,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setNotifStatusMsg(null);
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setPermissionState('unsupported');
+      const next = { ...notifSettings, enabled: true };
+      setNotifSettings(next);
+      await apiFetch('/api/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ notificationSettingsJson: next }),
+      });
       setNotifStatusMsg(
-        'На цьому екрані Safari системні Web Push сповіщення доступні після додавання на головний екран. Поки що працюватимуть нагадування всередині застосунку.'
+        'In-app word reminders enabled. On iOS Safari, add to Home Screen for system alerts.'
       );
+      onRefresh();
+      await onTestNotification?.(next);
       return;
     }
     try {
@@ -69,15 +77,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           method: 'PATCH',
           body: JSON.stringify({ notificationSettingsJson: next }),
         });
-        setNotifStatusMsg('Дозвіл надано ✓ Нагадування увімкнено.');
+        setNotifStatusMsg('Notifications connected! Word reminders are active.');
         onRefresh();
+        await onTestNotification?.(next);
       } else if (result === 'denied') {
         setNotifStatusMsg(
-          'Сповіщення заблоковані в браузері. Увімкни їх у налаштуваннях пристрою або браузера.'
+          'Browser alerts are blocked, but in-app word pop-ups will still remind you while using the app.'
         );
       }
     } catch {
-      setNotifStatusMsg('Не вдалося запросити дозвіл на сповіщення.');
+      setNotifStatusMsg('Could not request browser permission; in-app reminders still work.');
+    }
+  };
+
+  const handleToggleReminders = async () => {
+    const nextEnabled = !notifSettings.enabled;
+    const next = { ...notifSettings, enabled: nextEnabled };
+    setNotifSettings(next);
+    setNotifStatusMsg(null);
+
+    if (nextEnabled && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        const result = await Notification.requestPermission();
+        setPermissionState(result);
+      } catch {
+        // fallback to in-app
+      }
+    }
+
+    await apiFetch('/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ notificationSettingsJson: next }),
+    });
+    setNotifStatusMsg(
+      nextEnabled
+        ? `Reminders turned On (every ${next.intervalMinutes}m).`
+        : 'Reminders turned Off.'
+    );
+    onRefresh();
+    if (nextEnabled) {
+      await onTestNotification?.(next);
     }
   };
 
@@ -99,7 +138,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         notificationSettingsJson: notifSettings,
       }),
     });
-    setSaveMessage('Налаштування збережено ✓');
+    setSaveMessage('Settings saved');
     onRefresh();
   };
 
@@ -112,7 +151,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rytm-dnya-backup-${dashboard.today}.json`;
+    a.download = `daily-rhythm-backup-${dashboard.today}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -123,10 +162,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const text = await file.text();
       importLocalBackupJson(text);
-      setImportMsg('Резервну копію імпортовано в локальне сховище ✓');
+      setImportMsg('Backup imported to local storage.');
       onRefresh();
     } catch {
-      setImportMsg('Не вдалося прочитати JSON-файл резервної копії.');
+      setImportMsg('Failed to read JSON backup file.');
     }
   };
 
@@ -143,40 +182,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-            Налаштування
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-50">
+            Settings
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {dashboard.user.email} · Рівень B2 → C1 · Часовий пояс: {dashboard.user.timezone}
+          <p className="mt-0.5 text-xs text-slate-400">
+            {dashboard.user.email} · Level B2 → C1 · {dashboard.user.timezone}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <PWAInstallButton />
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Learning, Schedule & GitHub Pages Config */}
-        <div className="lg:col-span-7 space-y-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-5">
-            <h2 className="text-base font-bold">Параметри навчання та розкладу</h2>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Learning, Schedule & Reminders */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+            <h2 className="text-sm font-bold text-slate-100">Learning & Schedule</h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs text-slate-500 mb-1">Вимова за замовчуванням</label>
-                <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+                <label className="block text-[11px] text-slate-400 mb-1">Default Accent</label>
+                <div className="flex rounded-xl bg-slate-950 p-1 border border-slate-800">
                   {(['US', 'UK'] as const).map((a) => (
                     <button
                       key={a}
                       onClick={() => setAccent(a)}
-                      className={`flex-1 min-h-[36px] rounded-lg text-xs font-semibold ${
+                      className={`flex-1 min-h-[34px] rounded-lg text-xs font-semibold ${
                         accent === a
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
-                          : 'text-slate-600 dark:text-slate-400'
+                          ? 'bg-emerald-700 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
                       {a}
@@ -186,8 +225,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs text-slate-500 mb-1">
-                  Ціль запам’ятовування FSRS: {Math.round(retention * 100)}%
+                <label className="block text-[11px] text-slate-400 mb-1 tabular-nums">
+                  FSRS Target Retention: {Math.round(retention * 100)}%
                 </label>
                 <input
                   type="range"
@@ -196,15 +235,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   step={0.01}
                   value={retention}
                   onChange={(e) => setRetention(Number(e.target.value))}
-                  className="w-full mt-2"
+                  className="w-full mt-2 accent-emerald-600"
                 />
               </div>
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-500">Години щоденного розкладу</p>
+              <p className="text-[11px] font-semibold text-slate-400">Daily Schedule</p>
               {schedule.map((item, idx) => (
-                <div key={item.id} className="grid grid-cols-12 gap-2 items-center">
+                <div key={item.id} className="grid grid-cols-12 gap-1.5 items-center">
                   <input
                     type="time"
                     value={item.time}
@@ -213,7 +252,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, time: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-4 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-4 sm:col-span-3 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 tabular-nums"
                   />
                   <input
                     value={item.title}
@@ -222,7 +261,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, title: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-8 sm:col-span-6 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-8 sm:col-span-6 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100"
                   />
                   <input
                     value={item.duration}
@@ -231,7 +270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       next[idx] = { ...item, duration: e.target.value };
                       setSchedule(next);
                     }}
-                    className="col-span-12 sm:col-span-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="col-span-12 sm:col-span-3 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100"
                   />
                 </div>
               ))}
@@ -240,27 +279,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-3">
               <button
                 onClick={handleSavePrefs}
-                className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-800"
+                className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
               >
-                Зберегти налаштування
+                Save Settings
               </button>
               {saveMessage && (
-                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                  {saveMessage}
-                </span>
+                <span className="text-xs font-medium text-emerald-400">{saveMessage}</span>
               )}
             </div>
           </div>
 
           {/* Reminders & PWA Notifications Section */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-5">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Bell className="h-5 w-5 text-emerald-400" />
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-emerald-400 shrink-0" />
                 <div>
-                  <h2 className="text-base font-bold">Нагадування для повторення слів</h2>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-100">Word Review Reminders</h2>
                   <p className="text-xs text-slate-400">
-                    При натисканні на сповіщення відкривається картка саме з тим словом.
+                    Pops up words to repeat and opens the exact word card.
                   </p>
                 </div>
               </div>
@@ -268,24 +305,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 role="switch"
                 aria-checked={notifSettings.enabled}
-                onClick={() =>
-                  setNotifSettings((prev) => ({ ...prev, enabled: !prev.enabled }))
-                }
+                onClick={() => void handleToggleReminders()}
                 className={`min-h-[36px] rounded-xl px-4 text-xs font-bold transition-colors shrink-0 ${
                   notifSettings.enabled
                     ? 'bg-emerald-700 text-white'
-                    : 'border border-slate-700 bg-slate-950 text-slate-400'
+                    : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
                 }`}
               >
-                {notifSettings.enabled ? 'Увімкнено' : 'Вимкнено'}
+                {notifSettings.enabled ? 'On' : 'Off'}
               </button>
             </div>
 
             {/* Permission Prompt & iOS Safari PWA Guide */}
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-slate-300">
-                  Статус дозволу:{' '}
+                  Permission:{' '}
                   <strong
                     className={
                       permissionState === 'granted'
@@ -296,12 +331,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                   >
                     {permissionState === 'granted'
-                      ? 'Дозволено'
+                      ? 'Granted'
                       : permissionState === 'denied'
-                        ? 'Заблоковано'
+                        ? 'Blocked'
                         : permissionState === 'unsupported'
-                          ? 'Не підтримується у вкладці'
-                          : 'Ще не запитували'}
+                          ? 'Unsupported in tab'
+                          : 'Not requested'}
                   </strong>
                 </div>
 
@@ -309,23 +344,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRequestPermission}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-600"
+                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600"
                   >
                     <BellRing className="h-3.5 w-3.5" />
-                    Увімкнути сповіщення
+                    Enable Alerts
                   </button>
                 )}
               </div>
 
               {(iosDevice || !standalonePwa || permissionState === 'denied' || permissionState === 'unsupported') && (
-                <div className="flex items-start gap-2.5 text-xs text-slate-400 leading-relaxed">
+                <div className="flex items-start gap-2 text-xs text-slate-400 leading-relaxed">
                   <Smartphone className="h-4 w-4 text-sky-400 shrink-0 mt-0.5" />
                   <p>
-                    Для iPhone / Safari: відкрий меню <strong>Поділитися</strong> →{' '}
-                    <strong>«На екран «Домой»»</strong> і запускай застосунок із домашнього екрана.
-                    Якщо сповіщення заблоковані: перейди в{' '}
-                    <strong>Налаштування iPhone → Сповіщення → Ритм Дня</strong> і дозволь показ.
-                    Коли екран відкритий, також працюватиме вбудований банер-нагадування.
+                    For iPhone / Safari: open <strong>Share</strong> →{' '}
+                    <strong>Add to Home Screen</strong> and launch from the Home Screen.
+                    If blocked: go to <strong>iPhone Settings → Notifications → Daily Rhythm</strong>.
+                    In-app word pop-ups also appear automatically while open.
                   </p>
                 </div>
               )}
@@ -336,11 +370,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {/* Interval Presets & Custom Minutes */}
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <label className="block text-xs font-semibold text-slate-300">
-                Інтервал нагадувань (за замовчуванням — 60 хв)
+                Reminder Interval (default 60m)
               </label>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {INTERVAL_PRESETS.map((mins) => (
                   <button
                     key={mins}
@@ -348,13 +382,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() =>
                       setNotifSettings((prev) => ({ ...prev, intervalMinutes: mins }))
                     }
-                    className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold tabular-nums transition-colors ${
+                    className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold tabular-nums transition-colors ${
                       notifSettings.intervalMinutes === mins
                         ? 'bg-emerald-700 text-white'
                         : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
                     }`}
                   >
-                    {mins >= 60 ? `${mins / 60} год` : `${mins} хв`}
+                    {mins >= 60 ? `${mins / 60}h` : `${mins}m`}
                   </button>
                 ))}
                 <div className="flex items-center gap-1.5">
@@ -369,10 +403,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         intervalMinutes: Math.max(1, Number(e.target.value) || 60),
                       }))
                     }
-                    aria-label="Свій інтервал у хвилинах"
-                    className="w-20 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-center text-xs font-semibold text-slate-100 tabular-nums"
+                    aria-label="Custom interval in minutes"
+                    className="w-16 min-h-[36px] rounded-xl border border-slate-700 bg-slate-950 px-2 text-center text-xs font-semibold text-slate-100 tabular-nums"
                   />
-                  <span className="text-xs text-slate-400">хв</span>
+                  <span className="text-xs text-slate-400">m</span>
                 </div>
               </div>
             </div>
@@ -380,9 +414,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* Active Hours */}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Активні години з
-                </label>
+                <label className="block text-[11px] text-slate-400 mb-1">Active From</label>
                 <input
                   type="time"
                   value={notifSettings.activeStartTime}
@@ -392,13 +424,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       activeStartTime: e.target.value || '09:00',
                     }))
                   }
-                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 tabular-nums"
+                  className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 tabular-nums"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Активні години до
-                </label>
+                <label className="block text-[11px] text-slate-400 mb-1">Active Until</label>
                 <input
                   type="time"
                   value={notifSettings.activeEndTime}
@@ -408,19 +438,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       activeEndTime: e.target.value || '21:00',
                     }))
                   }
-                  className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 tabular-nums"
+                  className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 tabular-nums"
                 />
               </div>
             </div>
 
             {/* Show Translation Toggle */}
-            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 cursor-pointer">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 cursor-pointer">
               <div>
                 <span className="block text-xs font-semibold text-slate-200">
-                  Показувати переклад у сповіщенні
+                  Show translation in notification
                 </span>
                 <span className="block text-[11px] text-slate-400">
-                  За замовчуванням вимкнено, щоб пригадувати слово самостійно.
+                  Off by default to encourage active recall.
                 </span>
               </div>
               <input
@@ -436,44 +466,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={handleSavePrefs}
-                className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-600"
+                className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600"
               >
-                Зберегти нагадування
+                Save Reminders
               </button>
               {onTestNotification && (
                 <button
                   type="button"
                   onClick={() => void onTestNotification(notifSettings)}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
                 >
-                  <BellRing className="h-4 w-4 text-emerald-400" />
-                  Надіслати тест зараз
+                  <BellRing className="h-3.5 w-3.5 text-emerald-400" />
+                  Send Test Now
                 </button>
               )}
             </div>
           </div>
-
         </div>
 
         {/* Backup + Account */}
-        <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 space-y-3">
-            <h2 className="text-base font-bold">Резервна копія та акаунт</h2>
+        <div className="lg:col-span-5 space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-2.5">
+            <h2 className="text-sm font-bold text-slate-100">Backup & Account</h2>
             <button
               onClick={handleDownloadBackup}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800"
             >
-              <Download className="h-4 w-4" />
-              Завантажити повну копію (JSON)
+              <Download className="h-3.5 w-3.5" />
+              Export Full Backup (JSON)
             </button>
 
-            <label className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 text-sm font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800 cursor-pointer">
-              <Upload className="h-4 w-4" />
-              Імпортувати копію у локальне сховище
+            <label className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              Import Backup JSON
               <input
                 type="file"
                 accept="application/json"
@@ -482,27 +511,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
             {importMsg && (
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                {importMsg}
-              </p>
+              <p className="text-xs font-medium text-emerald-400">{importMsg}</p>
             )}
 
             {onOpenDeveloperWindow && (
               <button
                 onClick={onOpenDeveloperWindow}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/60 bg-emerald-950/30 text-sm font-semibold text-emerald-300 hover:bg-emerald-950/60"
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/60 bg-emerald-950/30 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60"
               >
-                <Code2 className="h-4 w-4" />
-                Відкрити вікно розробника
+                <Code2 className="h-3.5 w-3.5" />
+                Open Developer Window
               </button>
             )}
 
             <button
               onClick={handleSignOut}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 text-sm font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-900 text-xs font-medium text-rose-400 hover:bg-rose-950/40"
             >
-              <LogOut className="h-4 w-4" />
-              Вийти з акаунта
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
             </button>
           </div>
         </div>

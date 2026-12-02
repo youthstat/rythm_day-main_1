@@ -45,7 +45,7 @@ export const EnglishUsefulLinksBlock: React.FC = () => {
     setError(null);
     const safeUrl = sanitizeExternalUrl(urlInput);
     if (!safeUrl) {
-      setError('Вкажи коректне посилання (наприклад, https://...)');
+      setError('Enter a valid URL (e.g. https://...)');
       return;
     }
     setSaving(true);
@@ -64,7 +64,7 @@ export const EnglishUsefulLinksBlock: React.FC = () => {
       setCommentInput('');
       await loadLinks();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Не вдалося додати посилання');
+      setError(err instanceof Error ? err.message : 'Failed to save link');
     } finally {
       setSaving(false);
     }
@@ -76,40 +76,37 @@ export const EnglishUsefulLinksBlock: React.FC = () => {
   };
 
   return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Link2 className="h-4 w-4 text-emerald-400" />
-          <h3 className="text-base font-bold text-slate-100">
-            Корисні посилання для вивчення англійської
-          </h3>
+          <h3 className="text-sm font-bold text-slate-100">Useful English Links</h3>
         </div>
-        <span className="text-xs text-slate-400 tabular-nums">{links.length}</span>
+        <span className="text-[11px] text-slate-400 tabular-nums">{links.length}</span>
       </div>
 
-      {/* Add Link Form right at top */}
-      <form onSubmit={handleAddLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+      <form onSubmit={handleAddLink} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
         <input
           type="text"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="Посилання (https://...)"
-          className="sm:col-span-5 min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
+          placeholder="https://..."
+          className="sm:col-span-5 min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 placeholder:text-slate-500"
         />
         <input
           type="text"
           value={commentInput}
           onChange={(e) => setCommentInput(e.target.value)}
-          placeholder="Коментар (необов’язково)"
-          className="sm:col-span-5 min-h-[44px] rounded-xl border border-slate-800 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
+          placeholder="Note (optional)"
+          className="sm:col-span-5 min-h-[38px] rounded-xl border border-slate-800 bg-slate-950 px-3 text-xs text-slate-100 placeholder:text-slate-500"
         />
         <button
           type="submit"
           disabled={saving}
-          className="sm:col-span-2 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+          className="sm:col-span-2 min-h-[38px] inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
         >
-          <Plus className="h-4 w-4" />
-          {saving ? '...' : 'Додати'}
+          <Plus className="h-3.5 w-3.5" />
+          {saving ? '...' : 'Add'}
         </button>
       </form>
 
@@ -117,37 +114,37 @@ export const EnglishUsefulLinksBlock: React.FC = () => {
 
       {links.length === 0 ? (
         <p className="text-xs text-slate-400">
-          Додай сюди сайти, відео, подкасти або статті для практики англійської. Коментар — за бажанням.
+          Save articles, podcasts, videos, or grammar sites for quick English practice.
         </p>
       ) : (
         <ul className="divide-y divide-slate-800">
           {links.map((item) => {
             const href = item.url ? sanitizeExternalUrl(item.url) : null;
             return (
-              <li key={item.id} className="py-2.5 flex items-start justify-between gap-3">
+              <li key={item.id} className="py-2 flex items-start justify-between gap-2.5">
                 <div className="min-w-0 flex-1 space-y-0.5">
                   {href ? (
                     <a
                       href={href}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:underline break-all"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:underline break-all"
                     >
                       <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                       <span>{item.url}</span>
                     </a>
                   ) : null}
                   {item.content && (
-                    <p className="text-xs text-slate-300 break-words">{item.content}</p>
+                    <p className="text-[11px] text-slate-300 break-words">{item.content}</p>
                   )}
                 </div>
                 <button
                   type="button"
                   onClick={() => handleDelete(item.id)}
-                  aria-label="Видалити посилання"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400 shrink-0"
+                  aria-label="Delete link"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400 shrink-0"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </li>
             );

@@ -163,7 +163,7 @@ export async function dispatchWordReminderNotification(
   onClickWord: (wordId: number) => void
 ): Promise<'system' | 'in_app'> {
   const title = showTranslation ? `${word.en} — ${word.uk}` : word.en;
-  const body = 'Натисніть, щоб повторити';
+  const body = 'Tap to repeat this word';
 
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {

@@ -665,6 +665,27 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return plan as T;
   }
 
+  if (path === '/api/track/toggle' && method === 'POST') {
+    const plan = ensureTodayPlan(state);
+    const track = String(body.track || '');
+    const explicit = typeof body.done === 'boolean' ? body.done : undefined;
+    if (track === 'english') {
+      plan.englishDone = explicit ?? !plan.englishDone;
+    } else if (track === 'yoga') {
+      plan.yogaDone = explicit ?? !plan.yogaDone;
+    } else if (track === 'debates') {
+      plan.debatesDone = explicit ?? !plan.debatesDone;
+    } else if (track === 'self_dev') {
+      const nextDone = explicit ?? !plan.selfDevDone;
+      plan.selfDevDone = nextDone;
+      plan.readingDone = nextDone;
+    } else if (track === 'screenwriting') {
+      plan.scriptDone = explicit ?? !plan.scriptDone;
+    }
+    saveState(state);
+    return plan as T;
+  }
+
   if (path === '/api/daily/minimal-day' && method === 'POST') {
     const plan = ensureTodayPlan(state);
     plan.isMinimalDay = true;
@@ -1566,7 +1587,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { ok: true } as T;
   }
 
-  // Screenwriting 3-window daily blocks (with automatic previous-day plan carryover)
+  // Screenwriting daily workflow (with automatic previous-day plan carryover & self-analysis)
   if (path === '/api/screenwriting/daily-blocks' && method === 'GET') {
     const records = state.screenwritingDayRecords || {};
     const current: ScreenwritingDayRecord = records[today] || {
@@ -1574,6 +1595,12 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       analysis: '',
       result: '',
       nextDayPlan: '',
+      pagesWritten: 0,
+      plannedPages: 5,
+      workedWell: '',
+      didNotWork: '',
+      sceneTurnNote: '',
+      yesterdayPlanStatus: 'pending',
       updatedAt: '',
     };
     const priorDatesWithPlan = Object.keys(records)
@@ -1581,7 +1608,11 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       .sort((a, b) => b.localeCompare(a));
     const prevDate = priorDatesWithPlan[0] || null;
     const previousDayPlan = prevDate
-      ? { date: prevDate, text: records[prevDate].nextDayPlan }
+      ? {
+          date: prevDate,
+          text: records[prevDate].nextDayPlan,
+          plannedPages: records[prevDate].plannedPages,
+        }
       : null;
     const history = Object.values(records).sort((a, b) => b.date.localeCompare(a.date));
     return { today, current, previousDayPlan, history } as T;
@@ -1594,25 +1625,63 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       analysis: '',
       result: '',
       nextDayPlan: '',
+      pagesWritten: 0,
+      plannedPages: 5,
+      workedWell: '',
+      didNotWork: '',
+      sceneTurnNote: '',
+      yesterdayPlanStatus: 'pending' as const,
       updatedAt: '',
     };
+    const nextPages =
+      typeof body.pagesWritten === 'number'
+        ? Math.max(0, body.pagesWritten)
+        : (prev.pagesWritten ?? 0);
+    const nextPlannedPages =
+      typeof body.plannedPages === 'number'
+        ? Math.max(0, body.plannedPages)
+        : (prev.plannedPages ?? 5);
     const nextRecord: ScreenwritingDayRecord = {
       date: targetDate,
       analysis: typeof body.analysis === 'string' ? body.analysis : prev.analysis,
       result: typeof body.result === 'string' ? body.result : prev.result,
       nextDayPlan: typeof body.nextDayPlan === 'string' ? body.nextDayPlan : prev.nextDayPlan,
+      pagesWritten: nextPages,
+      plannedPages: nextPlannedPages,
+      workedWell: typeof body.workedWell === 'string' ? body.workedWell : (prev.workedWell || ''),
+      didNotWork: typeof body.didNotWork === 'string' ? body.didNotWork : (prev.didNotWork || ''),
+      sceneTurnNote:
+        typeof body.sceneTurnNote === 'string' ? body.sceneTurnNote : (prev.sceneTurnNote || ''),
+      yesterdayPlanStatus:
+        body.yesterdayPlanStatus === 'pending' ||
+        body.yesterdayPlanStatus === 'partial' ||
+        body.yesterdayPlanStatus === 'done'
+          ? body.yesterdayPlanStatus
+          : (prev.yesterdayPlanStatus || 'pending'),
       updatedAt: new Date().toISOString(),
     };
     state.screenwritingDayRecords[targetDate] = nextRecord;
+    if (!state.screenwritingDaily) state.screenwritingDaily = {};
+    state.screenwritingDaily[targetDate] = {
+      didWriteToday: nextPages > 0,
+      analyzedAndRead: Boolean(nextRecord.analysis.trim() || nextRecord.workedWell?.trim()),
+      pagesWritten: nextPages,
+    };
     const hasContent = Boolean(
-      nextRecord.analysis.trim() || nextRecord.result.trim() || nextRecord.nextDayPlan.trim()
+      nextPages > 0 ||
+        nextRecord.analysis.trim() ||
+        nextRecord.result.trim() ||
+        nextRecord.workedWell?.trim() ||
+        nextRecord.didNotWork?.trim() ||
+        nextRecord.sceneTurnNote?.trim() ||
+        nextRecord.nextDayPlan.trim()
     );
-    if (hasContent) {
+    if (hasContent && targetDate === today) {
       const plan = ensureTodayPlan(state);
       plan.scriptDone = true;
       recordDailyProgressMetric(state, targetDate, {
         taskDelta: 1,
-        taskTitle: 'Сценаристика: запис дня',
+        taskTitle: 'Screenwriting: daily log',
       });
     }
     saveState(state);

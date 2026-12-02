@@ -5,12 +5,12 @@ import { X } from 'lucide-react';
 export type TaskTrack = 'english' | 'yoga' | 'debates' | 'self_dev' | 'screenwriting' | 'general';
 
 const TRACK_OPTIONS: Array<{ id: TaskTrack; label: string }> = [
-  { id: 'general', label: 'Загальне' },
-  { id: 'english', label: 'Англійська B2→C1' },
-  { id: 'yoga', label: 'Йога' },
-  { id: 'debates', label: 'Дебати' },
-  { id: 'self_dev', label: 'Щось нове' },
-  { id: 'screenwriting', label: 'Сценаристика' },
+  { id: 'general', label: 'General' },
+  { id: 'english', label: 'English B2→C1' },
+  { id: 'yoga', label: 'Yoga' },
+  { id: 'debates', label: 'Debates' },
+  { id: 'self_dev', label: 'Self-Dev' },
+  { id: 'screenwriting', label: 'Screenwriting' },
 ];
 
 interface QuickTaskModalProps {
@@ -38,11 +38,11 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
-      setError('Введіть назву завдання.');
+      setError('Enter a task title.');
       return;
     }
     if (!deadlineDate || !deadlineTime) {
-      setError('Дедлайн (дата і час) є обов’язковим для кожного завдання.');
+      setError('A deadline date and time are required.');
       return;
     }
     setSaving(true);
@@ -61,54 +61,52 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
       onSaved();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Не вдалося зберегти завдання');
+      setError(err instanceof Error ? err.message : 'Failed to save task.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4"
+        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
       >
         <div className="flex items-center justify-between">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-slate-50">
-            Додати завдання з дедлайном
-          </h3>
+          <h3 className="text-base font-bold text-slate-50">New Task</h3>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
-            aria-label="Закрити"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-200"
+            aria-label="Close"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Що потрібно зробити *
+            <label className="block text-[11px] font-medium text-slate-300 mb-1">
+              Task title *
             </label>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Напр.: Подивитися лекцію та виписати 3 тези"
-              className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+              placeholder="e.g., Watch lecture and note 3 takeaways"
+              className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 placeholder:text-slate-500"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Напрям
+              <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                Track
               </label>
               <select
                 value={track}
                 onChange={(e) => setTrack(e.target.value as TaskTrack)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100"
               >
                 {TRACK_OPTIONS.map((o) => (
                   <option key={o.id} value={o.id}>
@@ -118,8 +116,8 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                День виконання *
+              <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                Scheduled date *
               </label>
               <input
                 type="date"
@@ -130,63 +128,61 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
                     setDeadlineDate(e.target.value);
                   }
                 }}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 tabular-nums"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Обов’язковий дедлайн (дата і час) *
+            <label className="block text-[11px] font-medium text-slate-300 mb-1">
+              Deadline (date & time) *
             </label>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="date"
                 value={deadlineDate}
                 onChange={(e) => setDeadlineDate(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 tabular-nums"
               />
               <input
                 type="time"
                 value={deadlineTime}
                 onChange={(e) => setDeadlineTime(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 tabular-nums"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Нотатка до завдання (за бажанням)
+            <label className="block text-[11px] font-medium text-slate-300 mb-1">
+              Note (optional)
             </label>
             <textarea
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Деталі, контекст або критерій виконання..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+              placeholder="Details, context, or completion criteria..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs text-slate-100 placeholder:text-slate-500"
             />
           </div>
         </div>
 
-        {error && (
-          <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>
-        )}
+        {error && <p className="text-xs font-medium text-rose-400">{error}</p>}
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+            className="min-h-[40px] rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
-            Скасувати
+            Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="min-h-[44px] rounded-xl bg-emerald-700 px-5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+            className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
           >
-            {saving ? 'Збереження...' : 'Зберегти завдання'}
+            {saving ? 'Saving...' : 'Save Task'}
           </button>
         </div>
       </form>
@@ -236,28 +232,28 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900 space-y-4"
+        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
       >
         <div className="flex items-center justify-between">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-slate-50">Швидка нотатка</h3>
+          <h3 className="text-base font-bold text-slate-50">Quick Note</h3>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
-            aria-label="Закрити"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-200"
+            aria-label="Close"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <select
             value={track}
             onChange={(e) => setTrack(e.target.value as TaskTrack)}
-            className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+            className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
           >
             {TRACK_OPTIONS.map((o) => (
               <option key={o.id} value={o.id}>
@@ -268,15 +264,15 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Заголовок (за бажанням)"
-            className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+            placeholder="Title (optional)"
+            className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 placeholder:text-slate-500"
           />
           <textarea
             rows={4}
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="Запиши інсайт, думку або спостереження..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+            placeholder="Write an insight, thought, or observation..."
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-100 placeholder:text-slate-500"
           />
         </div>
 
@@ -284,16 +280,16 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+            className="min-h-[40px] rounded-xl border border-slate-700 px-3.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
-            Скасувати
+            Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="min-h-[44px] rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white dark:bg-slate-100 dark:text-slate-900"
+            className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
           >
-            {saving ? 'Збереження...' : 'Зберегти нотатку'}
+            {saving ? 'Saving...' : 'Save Note'}
           </button>
         </div>
       </form>
