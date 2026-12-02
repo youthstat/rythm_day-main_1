@@ -123,10 +123,10 @@ export const QuickAddContextModal: React.FC<QuickAddContextModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 shadow-2xl"
+        className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-slate-50">Швидке додавання</h3>

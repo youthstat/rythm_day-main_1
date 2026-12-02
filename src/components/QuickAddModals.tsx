@@ -68,10 +68,10 @@ export const QuickTaskModal: React.FC<QuickTaskModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
+        className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-slate-50">New Task</h3>
@@ -232,10 +232,10 @@ export const QuickNoteModal: React.FC<QuickNoteModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
+        className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-3.5"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-slate-50">Quick Note</h3>

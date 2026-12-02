@@ -150,12 +150,12 @@ export const DeveloperWindowModal: React.FC<DeveloperWindowModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Developer Window"
     >
-      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+      <div className="w-full max-w-3xl max-h-[85dvh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Code2 className="h-4 w-4 text-emerald-400 shrink-0" />

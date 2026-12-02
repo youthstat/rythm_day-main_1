@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import { WEEKLY_B2_C1_LESSONS } from '../data/curriculumData.ts';
 import {
@@ -44,6 +44,7 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
+  Eraser,
   FileText,
   FileUp,
   HelpCircle,
@@ -54,6 +55,7 @@ import {
   RefreshCw,
   RotateCw,
   Send,
+  Shuffle,
   Sparkles,
   Trash2,
   Volume2,
@@ -413,6 +415,15 @@ const GAME_CARDS: GameVisualCard[] = [
   },
 ];
 
+function shuffleItemsRandomly<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   dashboard,
   initialOuterTab = 'tasks',
@@ -495,10 +506,13 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [poolFilter, setPoolFilter] = useState<PracticePoolFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
   const [practiceCount, setPracticeCount] = useState<number>(10);
+  const [practiceShuffleSeed, setPracticeShuffleSeed] = useState<number>(() => Date.now());
   const [exMode, setExMode] = useState<WordExerciseMode>('flipcards');
   const [useDemoSample, setUseDemoSample] = useState(false);
   const [cardIndex, setCardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [flipKnownCount, setFlipKnownCount] = useState(0);
+  const [flipUnknownCount, setFlipUnknownCount] = useState(0);
   const [exIdx, setExIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [exResult, setExResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -506,6 +520,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [matchSelectedEn, setMatchSelectedEn] = useState<number | null>(null);
   const [matchedIds, setMatchedIds] = useState<number[]>([]);
   const [matchErrorId, setMatchErrorId] = useState<number | null>(null);
+  const userWordsRef = useRef<WordItem[]>(userWords);
+  userWordsRef.current = userWords;
+  const tutorFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Translation: Passage UK->EN & Questions UK->EN
   const [transDirection, setTransDirection] = useState<'uk_to_en' | 'en_to_uk'>('uk_to_en');
@@ -753,12 +770,27 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     setMatchSelectedEn(null);
     setMatchRound(0);
     setIsFlipped(false);
+    setFlipKnownCount(0);
+    setFlipUnknownCount(0);
   };
 
-  const filteredSortedPool = useMemo(() => {
-    if (useDemoSample && userWords.length === 0) return READONLY_PRACTICE_SAMPLE;
+  const userWordsIdSignature = useMemo(
+    () =>
+      userWords
+        .map((w) => w.id)
+        .sort((a, b) => a - b)
+        .join(','),
+    [userWords]
+  );
 
-    let base = [...userWords];
+  // Randomize study order per session/filter/shuffle without jumping mid-session when reps/status update
+  const shuffledPoolIds = useMemo(() => {
+    const wordsSnapshot = userWordsRef.current;
+    if (useDemoSample && wordsSnapshot.length === 0) {
+      return shuffleItemsRandomly(READONLY_PRACTICE_SAMPLE).map((w) => w.id);
+    }
+
+    let base = [...wordsSnapshot];
 
     if (poolFilter === 'errors_priority') {
       const onlyErrors = base.filter(
@@ -768,25 +800,32 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           (w.recentErrorDatesJson?.length ?? 0) > 0 ||
           (w.card?.lapses ?? 0) > 0
       );
-      base = onlyErrors.length > 0 ? sortWordsByPriority(onlyErrors) : sortWordsByPriority(base);
-    } else if (poolFilter === 'recently_added') {
-      base = [...base].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
+      base = onlyErrors.length > 0 ? onlyErrors : base;
     } else if (poolFilter === 'new_words') {
-      base = sortWordsByPriority(base.filter((w) => w.status === 'нове'));
+      base = base.filter((w) => w.status === 'нове');
     } else if (poolFilter === 'review_words') {
-      base = sortWordsByPriority(base.filter((w) => w.status !== 'нове'));
-    } else {
-      base = sortWordsByPriority(base);
+      base = base.filter((w) => w.status !== 'нове');
     }
 
     if (categoryFilter !== 'all') {
       base = base.filter((w) => getWordPracticeCategories(w).includes(categoryFilter));
     }
 
-    return base;
-  }, [userWords, poolFilter, categoryFilter, useDemoSample]);
+    return shuffleItemsRandomly(base).map((w) => w.id);
+  }, [userWordsIdSignature, poolFilter, categoryFilter, practiceShuffleSeed, useDemoSample]);
+
+  const filteredSortedPool = useMemo(() => {
+    if (useDemoSample && userWords.length === 0) {
+      const sampleMap = new Map(READONLY_PRACTICE_SAMPLE.map((w) => [w.id, w]));
+      return shuffledPoolIds
+        .map((id) => sampleMap.get(id))
+        .filter((w): w is WordItem => Boolean(w));
+    }
+    const wordMap = new Map(userWords.map((w) => [w.id, w]));
+    return shuffledPoolIds
+      .map((id) => wordMap.get(id))
+      .filter((w): w is WordItem => Boolean(w));
+  }, [userWords, shuffledPoolIds, useDemoSample]);
 
   const practiceWords = useMemo(() => {
     if (practiceCount <= 0 || practiceCount >= filteredSortedPool.length) {
@@ -814,21 +853,32 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const currentFlipCard = flipDeck[cardIndex % Math.max(1, flipDeck.length)] || null;
   const currentDrillWord = practiceWords[exIdx % Math.max(1, practiceWords.length)] || null;
 
-  const handleFlipRate = async (rating: 1 | 2 | 3 | 4) => {
+  const handleFlipRate = (rating: 1 | 2 | 3 | 4) => {
     if (!currentFlipCard) return;
-    if (currentFlipCard.word.id > 0) {
-      await apiFetch(`/api/cards/${currentFlipCard.word.id}/review`, {
+    const targetWordId = currentFlipCard.word.id;
+
+    if (rating === 1) {
+      setFlipUnknownCount((c) => c + 1);
+    } else {
+      setFlipKnownCount((c) => c + 1);
+    }
+
+    const reachedDeckEnd = cardIndex + 1 >= flipDeck.length;
+    setIsFlipped(false);
+    setCardIndex(reachedDeckEnd ? 0 : cardIndex + 1);
+
+    if (targetWordId > 0) {
+      void apiFetch(`/api/cards/${targetWordId}/review`, {
         method: 'POST',
         body: JSON.stringify({ rating }),
-      });
-      onRefresh();
-    }
-    setIsFlipped(false);
-    if (cardIndex + 1 < flipDeck.length) {
-      setCardIndex(cardIndex + 1);
-    } else {
-      setCardIndex(0);
-      if (currentFlipCard.word.id > 0) await loadWorkspaceData();
+      })
+        .then(() => {
+          if (reachedDeckEnd) {
+            void loadWorkspaceData();
+            onRefresh();
+          }
+        })
+        .catch(() => {});
     }
   };
 
@@ -1196,15 +1246,31 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
         ...prev,
         [feedbackId]: msgParts.join(' · '),
       }));
-      if (remCnt === 0 && rejList.length === 0) {
+      if (addedCnt > 0 && rejList.length === 0) {
         setCompleteInputByFeedbackId((prev) => ({ ...prev, [feedbackId]: '' }));
-        setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
-      } else if (latestPendingResult?.feedbackId === feedbackId) {
-        setLatestPendingResult({
-          feedbackId,
-          pendingWords: res.remainingPending || [],
-          requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
-        });
+        if (remCnt === 0) {
+          setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
+        } else if (latestPendingResult?.feedbackId === feedbackId) {
+          setLatestPendingResult({
+            feedbackId,
+            pendingWords: res.remainingPending || [],
+            requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
+          });
+        }
+      } else {
+        if ((addedCnt > 0 || eqCnt > 0) && rejList.length > 0) {
+          setCompleteInputByFeedbackId((prev) => ({
+            ...prev,
+            [feedbackId]: rejList.map((r) => r.suggestedTemplate).join('\n'),
+          }));
+        }
+        if (latestPendingResult?.feedbackId === feedbackId) {
+          setLatestPendingResult({
+            feedbackId,
+            pendingWords: res.remainingPending || [],
+            requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
+          });
+        }
       }
       await loadWorkspaceData();
       onRefresh();
@@ -1259,6 +1325,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       }
       setTutorInput('');
       setUploadedFileName(null);
+      if (tutorFileInputRef.current) {
+        tutorFileInputRef.current.value = '';
+      }
       await loadWorkspaceData();
       onRefresh();
     } catch (err: unknown) {
@@ -1591,6 +1660,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               </div>
 
               <SwipeRecallDeck
+                poolKey={`swipes-${swipePool}`}
                 words={swipeDeckWords}
                 accent={dashboard.user.accent}
                 focusedWordId={focusedWordId}
@@ -1609,9 +1679,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           {taskMode === 'today_repeat' && (
             <div className="space-y-3">
               <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 px-3.5 py-2.5 text-[11px] text-slate-300">
-                Due &amp; flagged words for today ({todayRepeatWords.length}). Right swipe moves to learned; left keeps here.
+                Слова на сьогодні ({todayRepeatWords.length}) у випадковому порядку. Натискайте «Знаю» або «Не знаю» — миттєво без перетягування.
               </div>
               <SwipeRecallDeck
+                poolKey="today_repeat"
                 words={todayRepeatWords}
                 accent={dashboard.user.accent}
                 focusedWordId={focusedWordId}
@@ -1757,6 +1828,17 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     aria-label="Word count"
                     className="w-16 min-h-[32px] rounded-lg border border-slate-700 bg-slate-950 px-2 text-center text-xs font-semibold text-slate-100 tabular-nums"
                   />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPracticeShuffleSeed((s) => s + 1);
+                      resetPracticeProgress();
+                    }}
+                    className="ml-auto min-h-[32px] inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-emerald-300 hover:bg-slate-800"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                    Перемішати
+                  </button>
                 </div>
               </div>
 
@@ -1799,12 +1881,19 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                   {exMode === 'flipcards' && currentFlipCard && (
                     <div className="mx-auto max-w-xl space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                        <span>
-                          Card {(cardIndex % flipDeck.length) + 1}/{flipDeck.length} · Reps:{' '}
-                          <strong className="text-emerald-400">
-                            {currentFlipCard.word.repetitionCount ?? currentFlipCard.card.reps ?? 0}
-                          </strong>
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>
+                            Картка {(cardIndex % flipDeck.length) + 1}/{flipDeck.length} · Повт.:{' '}
+                            <strong className="text-slate-200">
+                              {currentFlipCard.word.repetitionCount ?? currentFlipCard.card.reps ?? 0}
+                            </strong>
+                          </span>
+                          <span className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2 py-0.5 font-semibold">
+                            <span className="text-emerald-400">Знаю: {flipKnownCount}</span>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-rose-400">Не знаю: {flipUnknownCount}</span>
+                          </span>
+                        </div>
                         <div className="flex items-center gap-2">
                           <button
                             onClick={() =>
@@ -1926,14 +2015,14 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             onClick={() => handleFlipRate(1)}
                             className="min-h-[42px] rounded-xl border border-rose-800/80 bg-rose-950/40 px-4 text-xs font-bold text-rose-200 hover:bg-rose-900/60"
                           >
-                            Don&apos;t know
+                            Не знаю
                           </button>
                           <button
                             type="button"
                             onClick={() => handleFlipRate(4)}
                             className="min-h-[42px] rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-600"
                           >
-                            Know
+                            Знаю
                           </button>
                         </div>
                       )}
@@ -3393,6 +3482,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                   Browse
                 </span>
                 <input
+                  ref={tutorFileInputRef}
                   type="file"
                   accept=".md,.txt,text/markdown,text/plain"
                   onChange={handleTutorFileSelect}
@@ -3411,13 +3501,38 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
               )}
             </div>
 
-            <textarea
-              rows={7}
-              value={tutorInput}
-              onChange={(e) => setTutorInput(e.target.value)}
-              placeholder="Paste tutor feedback (Recommendations, Words to learn, Words used incorrectly)..."
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
-            />
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Текст фідбеку репетитора
+                </span>
+                {(tutorInput.trim() || uploadedFileName) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTutorInput('');
+                      setUploadedFileName(null);
+                      setTutorError(null);
+                      setTutorSubmitNotice(null);
+                      if (tutorFileInputRef.current) {
+                        tutorFileInputRef.current.value = '';
+                      }
+                    }}
+                    className="min-h-[28px] inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                  >
+                    <Eraser className="h-3 w-3" />
+                    Очистити поле
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={7}
+                value={tutorInput}
+                onChange={(e) => setTutorInput(e.target.value)}
+                placeholder="Paste tutor feedback (Recommendations, Words to learn, Words used incorrectly)..."
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500"
+              />
+            </div>
             {tutorError && <p className="text-xs sm:text-sm text-rose-400">{tutorError}</p>}
             {tutorSubmitNotice && (
               <p className="rounded-xl border border-emerald-900 bg-emerald-950/50 px-3 py-2 text-xs sm:text-sm font-semibold text-emerald-300">
@@ -3719,6 +3834,34 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </div>
 
                           <div className="space-y-2 pt-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-slate-300">
+                                Доповнений список слів
+                              </span>
+                              {(completeInputByFeedbackId[fb.id] || '').trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCompleteInputByFeedbackId((prev) => ({
+                                      ...prev,
+                                      [fb.id]: '',
+                                    }));
+                                    setCompleteFeedbackMsg((prev) => ({
+                                      ...prev,
+                                      [fb.id]: '',
+                                    }));
+                                    setCompleteRejectedByFeedbackId((prev) => ({
+                                      ...prev,
+                                      [fb.id]: [],
+                                    }));
+                                  }}
+                                  className="min-h-[26px] inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
+                                >
+                                  <Eraser className="h-3 w-3" />
+                                  Очистити поле
+                                </button>
+                              )}
+                            </div>
                             <textarea
                               rows={3}
                               value={completeInputByFeedbackId[fb.id] || ''}
@@ -3810,8 +3953,8 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
       {/* Quick Edit Word Modal */}
       {quickEditWord && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-100">Edit Word</h2>
               <button

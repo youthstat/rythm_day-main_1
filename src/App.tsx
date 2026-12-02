@@ -875,8 +875,8 @@ export default function App() {
 
       {/* Quick Word Reminders Modal */}
       {showNotifQuickModal && dashboard && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 pb-safe space-y-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
@@ -1030,8 +1030,8 @@ export default function App() {
 
       {/* Firebase Cloud Sync Status Modal */}
       {showCloudModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 pb-safe space-y-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-bold text-slate-50">Firebase Хмара</h2>
               <button
@@ -1094,7 +1094,7 @@ export default function App() {
       {/* Mobile & Tablet Bottom Tab Bar */}
       <nav
         aria-label="Bottom tab bar"
-        className="fixed bottom-0 left-0 right-0 z-50 lg:hidden border-t border-slate-700/80 bg-slate-900/95 backdrop-blur-lg shadow-[0_-6px_24px_rgba(0,0,0,0.45)] pb-safe"
+        className="fixed bottom-0 left-0 right-0 z-40 lg:hidden border-t border-slate-700/80 bg-slate-900/95 backdrop-blur-lg shadow-[0_-6px_24px_rgba(0,0,0,0.45)] pb-safe"
       >
         <div className="grid grid-cols-6 h-16 px-1.5 items-center">
           <button

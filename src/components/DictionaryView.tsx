@@ -17,6 +17,7 @@ import {
   CheckSquare,
   Download,
   Edit3,
+  Eraser,
   FilePlus2,
   Info,
   Plus,
@@ -597,6 +598,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       setStructuredFeedback(parts.join(' · '));
       if (rejectedEntries.length === 0) {
         setStructuredText('');
+      } else if (res.addedCount > 0 || res.updatedCount > 0 || matchedEquivalents.length > 0) {
+        setStructuredText(rejectedEntries.map((r) => r.suggestedTemplate).join('\n'));
       }
       await loadWords();
       onWordsChanged?.();
@@ -1378,8 +1381,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
       {/* Add Word Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-50">Add Word or Phrase</h2>
               <button
@@ -1448,6 +1451,24 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               >
                 Save Directly
               </button>
+              {(enInput || ukInput || whereFound || previewData) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEnInput('');
+                    setUkInput('');
+                    setWhereFound('');
+                    setEditIpa('');
+                    setEditPartOfSpeech('');
+                    setPreviewData(null);
+                    setFormError(null);
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                  Очистити поля
+                </button>
+              )}
             </div>
 
             {previewData && (
@@ -1590,8 +1611,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
       {/* Edit Existing Word Modal */}
       {editingWord && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm">
-          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-50">Edit Word</h2>
               <button
@@ -1786,8 +1807,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
       {/* CSV Import Modal */}
       {showCsvModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-100">Import CSV</h2>
               <button
@@ -1798,9 +1819,24 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-400">
-              Format: <code>en,uk,ipa,partOfSpeech,frequencyLabel,register,status,whereFound</code>
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-400">
+                Format: <code>en,uk,ipa,partOfSpeech,frequencyLabel,register,status,whereFound</code>
+              </p>
+              {csvText.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCsvText('');
+                    setCsvFeedback(null);
+                  }}
+                  className="min-h-[28px] inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <Eraser className="h-3 w-3" />
+                  Очистити поле
+                </button>
+              )}
+            </div>
             <textarea
               rows={6}
               value={csvText}
@@ -1821,8 +1857,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
       {/* Structured Format & JSON Auto-Import Modal */}
       {showStructuredImport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl max-h-[85dvh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-100">
                 Швидкий імпорт списку / JSON
@@ -1845,13 +1881,34 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 Числа, дати та рядки з неповним оформленням (без перекладу, IPA чи частини мови) не додаються до бази. Формула автоматично шукає канонічні та морфологічні відповідники.
               </span>
             </p>
-            <textarea
-              rows={7}
-              value={structuredText}
-              onChange={(e) => setStructuredText(e.target.value)}
-              placeholder="a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Синоніми: [protection against] — Антоніми: [exposure] — Вживання: фінанси та ризики"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono-script text-xs text-slate-100"
-            />
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Список слів для додавання
+                </span>
+                {structuredText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStructuredText('');
+                      setStructuredFeedback(null);
+                      setStructuredDiagnostics(null);
+                    }}
+                    className="min-h-[28px] inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                  >
+                    <Eraser className="h-3 w-3" />
+                    Очистити поле
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={7}
+                value={structuredText}
+                onChange={(e) => setStructuredText(e.target.value)}
+                placeholder="a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Синоніми: [protection against] — Антоніми: [exposure] — Вживання: фінанси та ризики"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono-script text-xs text-slate-100"
+              />
+            </div>
             {structuredFeedback && (
               <p className="rounded-xl border border-emerald-900 bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-300">
                 {structuredFeedback}
@@ -1924,7 +1981,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       {undoSnackbar && (
         <div
           role="status"
-          className="fixed bottom-20 md:bottom-5 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 shadow-2xl"
+          className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 z-[65] -translate-x-1/2 flex items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 shadow-2xl"
         >
           <span className="text-xs font-medium text-slate-100">
             {undoSnackbar.label}

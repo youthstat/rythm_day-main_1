@@ -101,7 +101,7 @@ export const PWAInstallButton: React.FC = () => {
           Add to iPhone Home
         </button>
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
             <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-xl">
               <h3 className="text-base font-semibold text-slate-100">
                 Install on iPhone / iPad
@@ -131,7 +131,7 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] left-4 right-4 z-50 mx-auto max-w-md rounded-xl border border-amber-800 bg-amber-950 px-3.5 py-2 text-xs font-medium text-amber-100 shadow-lg lg:bottom-6">
+    <div className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-4 right-4 z-[60] mx-auto max-w-md rounded-xl border border-amber-800 bg-amber-950 px-3.5 py-2 text-xs font-medium text-amber-100 shadow-lg lg:bottom-6">
       Offline mode — saved dictionary cards are available for review.
     </div>
   );
