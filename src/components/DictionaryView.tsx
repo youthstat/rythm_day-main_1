@@ -6,18 +6,20 @@ import {
 } from '../lib/wordPracticeHelpers.ts';
 import { isWordInTodayRepeat } from '../lib/notifications.ts';
 import { CURATED_VOCABULARY } from '../data/curatedVocabulary.ts';
+import {
+  STANDARD_WORD_FORMAT,
+  type RejectedImportEntry,
+} from '../lib/wordMatcherFormula.ts';
 import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   AlertTriangle,
   Check,
-  CheckCircle2,
   CheckSquare,
   Download,
   Edit3,
   FilePlus2,
   Info,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -147,10 +149,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<PracticeCategoryFilter>('all');
   const [repetitionFilter, setRepetitionFilter] = useState<'all' | 'zero' | 'low' | 'mastered'>('all');
   const [posFilter, setPosFilter] = useState<string>('усі');
-  const [aiFilter, setAiFilter] = useState<'all' | 'verified' | 'queued' | 'needs_review'>('all');
   const [selectedWord, setSelectedWord] = useState<WordItem | null>(null);
-  const [expandingId, setExpandingId] = useState<number | null>(null);
-  const [verifyingQueue, setVerifyingQueue] = useState(false);
   const [syncingCurated, setSyncingCurated] = useState(false);
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -210,6 +209,12 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   const [structuredText, setStructuredText] = useState('');
   const [structuredImporting, setStructuredImporting] = useState(false);
   const [structuredFeedback, setStructuredFeedback] = useState<string | null>(null);
+  const [structuredDiagnostics, setStructuredDiagnostics] = useState<{
+    rejectedEntries: RejectedImportEntry[];
+    matchedEquivalents: Array<{ input: string; matched: string; matchType: string }>;
+    ignoredCount: number;
+    requiredFormat: string;
+  } | null>(null);
 
   const loadWords = async () => {
     setLoading(true);
@@ -527,12 +532,25 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   const handleImportCsv = async () => {
     setCsvFeedback(null);
     try {
-      const res = await apiFetch<{ importedCount: number }>('/api/words/import-csv', {
+      const res = await apiFetch<{
+        importedCount: number;
+        skippedDuplicates?: number;
+        rejectedRows?: number;
+      }>('/api/words/import-csv', {
         method: 'POST',
         body: JSON.stringify({ csv: csvText }),
       });
-      setCsvFeedback(`Imported: ${res.importedCount} words`);
-      setCsvText('');
+      const details = [
+        `Імпортовано: ${res.importedCount}`,
+        res.skippedDuplicates ? `Дублікати/відповідники: ${res.skippedDuplicates}` : '',
+        res.rejectedRows ? `Відхилено (невірний формат або цифри): ${res.rejectedRows}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      setCsvFeedback(details);
+      if (res.importedCount > 0 && !res.rejectedRows) {
+        setCsvText('');
+      }
       await loadWords();
       onWordsChanged?.();
     } catch (err: unknown) {
@@ -544,74 +562,48 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     if (!structuredText.trim()) return;
     setStructuredImporting(true);
     setStructuredFeedback(null);
+    setStructuredDiagnostics(null);
     try {
       const res = await apiFetch<{
         addedCount: number;
         updatedCount: number;
+        equivalentMatchedCount?: number;
         verifiedCount: number;
         queuedCount: number;
         needsReviewCount: number;
+        ignoredCount?: number;
+        rejectedEntries?: RejectedImportEntry[];
+        matchedEquivalents?: Array<{ input: string; matched: string; matchType: string }>;
+        requiredFormat?: string;
       }>('/api/words/parse-import', {
         method: 'POST',
         body: JSON.stringify({ input: structuredText }),
       });
-      setStructuredFeedback(
-        `Added: ${res.addedCount} · Updated: ${res.updatedCount} · AI verified: ${res.verifiedCount}${
-          res.queuedCount > 0 ? ` · Queued: ${res.queuedCount}` : ''
-        }${res.needsReviewCount > 0 ? ` · Review: ${res.needsReviewCount}` : ''}`
-      );
-      setStructuredText('');
+      const rejectedEntries = res.rejectedEntries || [];
+      const matchedEquivalents = res.matchedEquivalents || [];
+      setStructuredDiagnostics({
+        rejectedEntries,
+        matchedEquivalents,
+        ignoredCount: res.ignoredCount ?? 0,
+        requiredFormat: res.requiredFormat || STANDARD_WORD_FORMAT,
+      });
+      const parts = [
+        `Додано: ${res.addedCount}`,
+        `Оновлено: ${res.updatedCount}`,
+        matchedEquivalents.length > 0 ? `Відповідників знайдено: ${matchedEquivalents.length}` : '',
+        `Перевірено: ${res.verifiedCount}`,
+        rejectedEntries.length > 0 ? `Відхилено (формат/цифри): ${rejectedEntries.length}` : '',
+      ].filter(Boolean);
+      setStructuredFeedback(parts.join(' · '));
+      if (rejectedEntries.length === 0) {
+        setStructuredText('');
+      }
       await loadWords();
       onWordsChanged?.();
     } catch (err: unknown) {
       setStructuredFeedback(err instanceof Error ? err.message : 'Parse error');
     } finally {
       setStructuredImporting(false);
-    }
-  };
-
-  const handleExpandCard = async (word: WordItem) => {
-    setExpandingId(word.id);
-    setActionFeedback(null);
-    try {
-      const res = await apiFetch<{ word: WordItem }>(`/api/words/${word.id}/verify-ai`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      setSelectedWord(res.word);
-      setWordsList((prev) => prev.map((w) => (w.id === res.word.id ? res.word : w)));
-      setActionFeedback(
-        res.word.aiCorrectedIpa
-          ? `Updated "${res.word.en}" with corrected IPA.`
-          : `Expanded "${res.word.en}" with synonyms, antonyms, and examples.`
-      );
-      onWordsChanged?.();
-    } catch (err: unknown) {
-      setActionFeedback(err instanceof Error ? err.message : 'Failed to expand card');
-    } finally {
-      setExpandingId(null);
-    }
-  };
-
-  const handleVerifyAiQueue = async () => {
-    setVerifyingQueue(true);
-    setActionFeedback(null);
-    try {
-      const res = await apiFetch<{
-        processedCount: number;
-        verifiedCount: number;
-        remainingQueueCount: number;
-      }>('/api/words/verify-queue', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      setActionFeedback(
-        `Processed: ${res.processedCount} · Verified: ${res.verifiedCount} · Remaining: ${res.remainingQueueCount}`
-      );
-      await loadWords();
-      onWordsChanged?.();
-    } finally {
-      setVerifyingQueue(false);
     }
   };
 
@@ -642,11 +634,6 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [wordsList]);
-
-  const aiQueueCount = useMemo(
-    () => wordsList.filter((w) => !w.aiVerified).length,
-    [wordsList]
-  );
 
   const todayRepeatCount = useMemo(
     () => wordsList.filter((w) => isWordInTodayRepeat(w, effectiveToday)).length,
@@ -683,19 +670,13 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       const matchPos =
         posFilter === 'усі' ||
         (w.partOfSpeech || '').trim().toLowerCase() === posFilter.toLowerCase();
-      const matchAi =
-        aiFilter === 'all' ||
-        (aiFilter === 'verified' && Boolean(w.aiVerified)) ||
-        (aiFilter === 'queued' && !w.aiVerified) ||
-        (aiFilter === 'needs_review' && Boolean(w.needsReview));
       return (
         matchQuery &&
         matchStatus &&
         matchTopic &&
         matchPracticeCat &&
         matchRepetition &&
-        matchPos &&
-        matchAi
+        matchPos
       );
     });
   }, [
@@ -708,7 +689,6 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     categoryFilter,
     repetitionFilter,
     posFilter,
-    aiFilter,
   ]);
 
   const toggleCat = (
@@ -780,16 +760,6 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {syncingCurated ? 'Syncing...' : 'Core Words'}
-              </button>
-            )}
-            {aiQueueCount > 0 && (
-              <button
-                onClick={handleVerifyAiQueue}
-                disabled={verifyingQueue}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-amber-700/70 bg-amber-950/30 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-950/50 whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${verifyingQueue ? 'animate-spin' : ''}`} />
-                {verifyingQueue ? 'Checking...' : `Verify AI (${aiQueueCount})`}
               </button>
             )}
             <button
@@ -957,18 +927,6 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                   {pos}
                 </option>
               ))}
-            </select>
-
-            <select
-              value={aiFilter}
-              onChange={(e) => setAiFilter(e.target.value as 'all' | 'verified' | 'queued' | 'needs_review')}
-              aria-label="Filter by AI check"
-              className="min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-200"
-            >
-              <option value="all">AI: All</option>
-              <option value="verified">AI verified</option>
-              <option value="queued">AI queue</option>
-              <option value="needs_review">Needs review</option>
             </select>
 
             <select
@@ -1224,23 +1182,9 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                         ? 'Medium'
                         : 'Normal'}
                   </span>
-                  {selectedWord.aiVerified && (
-                    <span className="inline-flex items-center gap-1 text-emerald-400">
-                      · <CheckCircle2 className="h-3.5 w-3.5" /> AI verified
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleExpandCard(selectedWord)}
-                    disabled={expandingId === selectedWord.id}
-                    className="min-h-[34px] inline-flex items-center gap-1 rounded-xl bg-emerald-700 px-2.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {expandingId === selectedWord.id ? 'Updating...' : 'Expand AI'}
-                  </button>
                   <button
                     onClick={() => openEditModal(selectedWord)}
                     className="min-h-[34px] inline-flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
@@ -1307,7 +1251,6 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                     </h2>
                     <p className="mt-1 font-mono-script text-xs text-emerald-400">
                       {selectedWord.ipa || 'No IPA'}
-                      {selectedWord.aiCorrectedIpa && ' (AI fixed)'}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
                       POS:{' '}
@@ -1879,10 +1822,10 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       {/* Structured Format & JSON Auto-Import Modal */}
       {showStructuredImport && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3.5">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-100">
-                Quick Import (List / JSON)
+                Швидкий імпорт списку / JSON
               </h2>
               <button
                 onClick={() => setShowStructuredImport(false)}
@@ -1893,18 +1836,20 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Paste lines in format:<br />
-              <code className="text-emerald-300">
-                [term] — [translation] — [IPA] — [POS] — Synonyms: [...] — Antonyms: [...] — Usage: [...]
+              Вставте рядки у точному форматі:<br />
+              <code className="text-emerald-300 break-words">
+                {STANDARD_WORD_FORMAT}
               </code>
               <br />
-              or a JSON array. New words get priority; duplicates fill missing fields only.
+              <span className="text-slate-400">
+                Числа, дати та рядки з неповним оформленням (без перекладу, IPA чи частини мови) не додаються до бази. Формула автоматично шукає канонічні та морфологічні відповідники.
+              </span>
             </p>
             <textarea
               rows={7}
               value={structuredText}
               onChange={(e) => setStructuredText(e.target.value)}
-              placeholder="a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Synonyms: [protection against] — Antonyms: [exposure] — Usage: finance & risk"
+              placeholder="a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Синоніми: [protection against] — Антоніми: [exposure] — Вживання: фінанси та ризики"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono-script text-xs text-slate-100"
             />
             {structuredFeedback && (
@@ -1912,12 +1857,64 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 {structuredFeedback}
               </p>
             )}
+            {structuredDiagnostics && structuredDiagnostics.matchedEquivalents.length > 0 && (
+              <div className="rounded-xl border border-sky-900/70 bg-sky-950/30 p-3 space-y-1">
+                <p className="text-xs font-semibold text-sky-300">
+                  Знайдені відповідники у словнику ({structuredDiagnostics.matchedEquivalents.length}):
+                </p>
+                <ul className="space-y-0.5 text-[11px] text-sky-100/90">
+                  {structuredDiagnostics.matchedEquivalents.slice(0, 8).map((eq, i) => (
+                    <li key={`${eq.input}-${i}`}>
+                      «{eq.input}» → «{eq.matched}» ({eq.matchType})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {structuredDiagnostics && structuredDiagnostics.rejectedEntries.length > 0 && (
+              <div className="rounded-xl border border-amber-800/80 bg-amber-950/35 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-amber-200">
+                    Не додано через формат або цифри ({structuredDiagnostics.rejectedEntries.length}):
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStructuredText(
+                        structuredDiagnostics.rejectedEntries
+                          .map((r) => r.suggestedTemplate)
+                          .join('\n')
+                      )
+                    }
+                    className="min-h-[30px] rounded-lg border border-amber-600/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
+                  >
+                    Підставити шаблони в поле
+                  </button>
+                </div>
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {structuredDiagnostics.rejectedEntries.map((rej, idx) => (
+                    <li
+                      key={`${rej.raw}-${idx}`}
+                      className="rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-2 text-[11px] space-y-0.5"
+                    >
+                      <p className="font-mono-script text-slate-200 break-words">{rej.raw}</p>
+                      <p className="text-rose-300">
+                        Причина: {rej.reasons.join('; ')}
+                      </p>
+                      {rej.equivalentHint && (
+                        <p className="text-emerald-300">{rej.equivalentHint}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <button
               onClick={handleStructuredImport}
               disabled={structuredImporting}
               className="w-full min-h-[42px] rounded-xl bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
             >
-              {structuredImporting ? 'Parsing & checking AI...' : 'Parse & Add to Dictionary'}
+              {structuredImporting ? 'Перевірка формату й відповідників...' : 'Перевірити і додати у словник'}
             </button>
           </div>
         </div>

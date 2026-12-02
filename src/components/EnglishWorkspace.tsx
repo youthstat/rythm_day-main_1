@@ -15,6 +15,7 @@ import {
   type PracticeCategoryFilter,
   type PracticePoolFilter,
 } from '../lib/wordPracticeHelpers.ts';
+import type { RejectedImportEntry } from '../lib/wordMatcherFormula.ts';
 import type {
   DailyEnglishPack,
   DashboardResponse,
@@ -505,7 +506,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [matchSelectedEn, setMatchSelectedEn] = useState<number | null>(null);
   const [matchedIds, setMatchedIds] = useState<number[]>([]);
   const [matchErrorId, setMatchErrorId] = useState<number | null>(null);
-  const [expandingFlipCard, setExpandingFlipCard] = useState(false);
 
   // Translation: Passage UK->EN & Questions UK->EN
   const [transDirection, setTransDirection] = useState<'uk_to_en' | 'en_to_uk'>('uk_to_en');
@@ -574,6 +574,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [completeInputByFeedbackId, setCompleteInputByFeedbackId] = useState<Record<number, string>>({});
   const [completingFeedbackId, setCompletingFeedbackId] = useState<number | null>(null);
   const [completeFeedbackMsg, setCompleteFeedbackMsg] = useState<Record<number, string>>({});
+  const [completeRejectedByFeedbackId, setCompleteRejectedByFeedbackId] = useState<
+    Record<number, RejectedImportEntry[]>
+  >({});
   const [copiedPromptId, setCopiedPromptId] = useState<number | null>(null);
 
   const loadWorkspaceData = async () => {
@@ -826,21 +829,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     } else {
       setCardIndex(0);
       if (currentFlipCard.word.id > 0) await loadWorkspaceData();
-    }
-  };
-
-  const handleExpandFlipCard = async (word: WordItem) => {
-    if (word.id <= 0) return;
-    setExpandingFlipCard(true);
-    try {
-      const res = await apiFetch<{ word: WordItem }>(`/api/words/${word.id}/verify-ai`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      setUserWords((prev) => prev.map((w) => (w.id === res.word.id ? res.word : w)));
-      onRefresh();
-    } finally {
-      setExpandingFlipCard(false);
     }
   };
 
@@ -1181,25 +1169,34 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     if (!rawInput) return;
     setCompletingFeedbackId(feedbackId);
     setCompleteFeedbackMsg((prev) => ({ ...prev, [feedbackId]: '' }));
+    setCompleteRejectedByFeedbackId((prev) => ({ ...prev, [feedbackId]: [] }));
     try {
       const res = await apiFetch<{
         addedWords?: Array<{ en: string }>;
         remainingPending?: TutorFeedbackPendingWord[];
+        rejectedEntries?: RejectedImportEntry[];
+        matchedEquivalents?: Array<{ input: string; matched: string; matchType: string }>;
         requiredFormat?: string;
       }>(`/api/tutor-feedback/${feedbackId}/complete-words`, {
         method: 'POST',
-        body: JSON.stringify({ rawInput }),
+        body: JSON.stringify({ input: rawInput }),
       });
       const addedCnt = res.addedWords?.length ?? 0;
       const remCnt = res.remainingPending?.length ?? 0;
+      const rejList = res.rejectedEntries || [];
+      const eqCnt = res.matchedEquivalents?.length ?? 0;
+      setCompleteRejectedByFeedbackId((prev) => ({ ...prev, [feedbackId]: rejList }));
+      const msgParts = [
+        `Додано/оновлено: ${addedCnt}`,
+        eqCnt > 0 ? `Відповідників: ${eqCnt}` : '',
+        rejList.length > 0 ? `Відхилено (формат або цифри): ${rejList.length}` : '',
+        remCnt > 0 ? `Ще очікують уточнення: ${remCnt}` : '',
+      ].filter(Boolean);
       setCompleteFeedbackMsg((prev) => ({
         ...prev,
-        [feedbackId]:
-          remCnt > 0
-            ? `Додано до бази: ${addedCnt}. Ще потребують уточнення: ${remCnt}.`
-            : `Готово! Додано ${addedCnt} слів у базу даних.`,
+        [feedbackId]: msgParts.join(' · '),
       }));
-      if (remCnt === 0) {
+      if (remCnt === 0 && rejList.length === 0) {
         setCompleteInputByFeedbackId((prev) => ({ ...prev, [feedbackId]: '' }));
         setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
       } else if (latestPendingResult?.feedbackId === feedbackId) {
@@ -1809,17 +1806,6 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </strong>
                         </span>
                         <div className="flex items-center gap-2">
-                          {currentFlipCard.word.id > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleExpandFlipCard(currentFlipCard.word)}
-                              disabled={expandingFlipCard}
-                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/70 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-950/60 disabled:opacity-60"
-                            >
-                              <Sparkles className="h-3 w-3" />
-                              {expandingFlipCard ? 'Updating...' : 'Expand AI'}
-                            </button>
-                          )}
                           <button
                             onClick={() =>
                               speakEnglishWord(
@@ -3749,6 +3735,44 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               <p className="text-[11px] font-semibold text-emerald-300">
                                 {completeFeedbackMsg[fb.id]}
                               </p>
+                            )}
+                            {(completeRejectedByFeedbackId[fb.id]?.length ?? 0) > 0 && (
+                              <div className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-2.5 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-[11px] font-bold text-rose-200">
+                                    Відхилені рядки (не додані до бази):
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCompleteInputByFeedbackId((prev) => ({
+                                        ...prev,
+                                        [fb.id]: (completeRejectedByFeedbackId[fb.id] || [])
+                                          .map((r) => r.suggestedTemplate)
+                                          .join('\n'),
+                                      }))
+                                    }
+                                    className="rounded-md border border-rose-600/70 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-slate-800"
+                                  >
+                                    Підставити шаблони
+                                  </button>
+                                </div>
+                                <ul className="space-y-1 text-[11px]">
+                                  {(completeRejectedByFeedbackId[fb.id] || []).map((rej, idx) => (
+                                    <li key={`${rej.raw}-${idx}`} className="text-slate-200">
+                                      <span className="font-mono-script">{rej.raw}</span>
+                                      <span className="block text-rose-300">
+                                        Причина: {rej.reasons.join('; ')}
+                                      </span>
+                                      {rej.equivalentHint && (
+                                        <span className="block text-emerald-300">
+                                          {rej.equivalentHint}
+                                        </span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
                             )}
                             <button
                               type="button"

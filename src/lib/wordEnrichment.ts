@@ -3,10 +3,10 @@ import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   normalizeIpa,
   normalizeSpaces,
-  stripToPosKey,
   stripToTermKey,
   toSynonymItems,
 } from './wordEntryParser.ts';
+import { findCuratedEquivalent } from './wordMatcherFormula.ts';
 
 export interface VerificationResult {
   word: WordItem;
@@ -80,23 +80,7 @@ const FALLBACK_LINGUISTIC_BANK: Record<
 };
 
 function findCuratedMatch(term: string, partOfSpeech?: string | null): CuratedVocabularyEntry | undefined {
-  const key = stripToTermKey(term);
-  const posKey = stripToPosKey(partOfSpeech);
-  if (!key) return undefined;
-
-  const exactTerm = CURATED_VOCABULARY.filter((item) => stripToTermKey(item.term) === key);
-  if (exactTerm.length === 1) return exactTerm[0];
-  if (exactTerm.length > 1 && posKey) {
-    const posMatched = exactTerm.find((item) => stripToPosKey(item.part_of_speech).includes(posKey));
-    if (posMatched) return posMatched;
-    return exactTerm[0];
-  }
-
-  // Підтримка пошуку за частиною складеного виразу типу "apart from / besides"
-  return CURATED_VOCABULARY.find((item) => {
-    const variants = item.term.split('/').map((v) => stripToTermKey(v));
-    return variants.includes(key);
-  });
+  return findCuratedEquivalent(term, partOfSpeech);
 }
 
 function mergeSynonymList(existing: SynonymItem[] | undefined, extraNames: string[]): SynonymItem[] {

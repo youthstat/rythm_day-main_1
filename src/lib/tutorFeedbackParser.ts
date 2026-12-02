@@ -1,4 +1,9 @@
 import type { TutorFeedbackWordToAdd, TutorRuleItem } from '../types/app.ts';
+import {
+  cleanAndValidateCandidateTerm,
+  hasDigits,
+  stripListAndNumberNoise,
+} from './wordMatcherFormula.ts';
 
 export interface StructuredTutorFeedback {
   wordsToLearn: TutorFeedbackWordToAdd[];
@@ -45,10 +50,7 @@ function stripMarkdownFormatting(s: string): string {
 }
 
 function stripHeadingAndListPrefix(line: string): string {
-  return line
-    .replace(/^#{1,6}\s+/, '')
-    .replace(/^[-•*▪▫◦]\s+/, '')
-    .trim();
+  return stripListAndNumberNoise(line.replace(/^#{1,6}\s+/, ''));
 }
 
 function normalizeWordKey(raw: string): string {
@@ -66,11 +68,7 @@ function hasLatin(s: string): boolean {
 function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
   if (MD_TABLE_SEPARATOR.test(line)) return null;
 
-  const cleaned = stripMarkdownFormatting(
-    line
-      .replace(/^[-•*▪▫◦]\s+/, '')
-      .replace(/^\d+[.)]\s+/, '')
-  );
+  const cleaned = stripMarkdownFormatting(stripListAndNumberNoise(line));
   if (!cleaned || TABLE_COL_HEADER.test(cleaned)) return null;
 
   // 1. Tab or pipe separated: "| en | uk | example |" or "en \t uk \t example"
@@ -81,7 +79,9 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
       .map((p) => stripMarkdownFormatting(p))
       .filter(Boolean);
     if (parts.length >= 2 && hasLatin(parts[0])) {
-      const en = parts[0];
+      const check = cleanAndValidateCandidateTerm(parts[0]);
+      if (check.rejectedReason) return null;
+      const en = check.term;
       const uk = parts[1];
       const exampleEn = parts[2] || '';
       if (SINGLE_CELL_WORDS_HEADER.test(en) && SINGLE_CELL_WORDS_HEADER.test(uk)) return null;
@@ -99,10 +99,12 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
 
   // 2. Explicit dash/colon separator before Ukrainian text: "en — uk" or "en - uk | example"
   const dashMatch = cleaned.match(
-    /^([A-Za-z][A-Za-z0-9\s'’/().,-]{1,75}?)\s+[–—-]\s+([А-ЯІЇЄҐа-яіїєґ].+)$/
+    /^([A-Za-z][A-Za-z\s'’/().,-]{1,75}?)\s+[–—-]\s+([А-ЯІЇЄҐа-яіїєґ].+)$/
   );
   if (dashMatch) {
-    const en = dashMatch[1].trim();
+    const check = cleanAndValidateCandidateTerm(dashMatch[1]);
+    if (check.rejectedReason) return null;
+    const en = check.term;
     let ukPart = dashMatch[2].trim();
     let exampleEn = '';
     const splitEx = ukPart.match(
@@ -125,10 +127,12 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
 
   // 3. Space-separated table row: "EnglishPhrases  УкраїнськийПереклад  Optional English Example."
   const latinThenCyr = cleaned.match(
-    /^([A-Za-z][A-Za-z0-9\s'’/().,-]{1,80}?)\s+([А-ЯІЇЄҐа-яіїєґ].+)$/
+    /^([A-Za-z][A-Za-z\s'’/().,-]{1,80}?)\s+([А-ЯІЇЄҐа-яіїєґ].+)$/
   );
   if (latinThenCyr) {
-    const en = latinThenCyr[1].trim();
+    const check = cleanAndValidateCandidateTerm(latinThenCyr[1]);
+    if (check.rejectedReason) return null;
+    const en = check.term;
     const rest = latinThenCyr[2].trim();
 
     let uk = rest;
@@ -153,19 +157,20 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
     };
   }
 
-  // 4. Bare English word/phrase inside explicit Words to learn section
+  // 4. Bare English word/phrase inside explicit Words to learn section (без цифр!)
+  const bareCheck = cleanAndValidateCandidateTerm(cleaned);
   if (
-    hasLatin(cleaned) &&
-    !hasCyrillic(cleaned) &&
-    cleaned.length <= 55 &&
-    cleaned.split(/\s+/).length <= 6
+    !bareCheck.rejectedReason &&
+    !hasDigits(bareCheck.term) &&
+    bareCheck.term.length <= 55 &&
+    bareCheck.term.split(/\s+/).length <= 6
   ) {
     return {
-      en: cleaned,
+      en: bareCheck.term,
       uk: '',
       ipa: '',
       readingUk: '',
-      isPhrase: cleaned.includes(' '),
+      isPhrase: bareCheck.term.includes(' '),
       reasonUk: 'Зі списку репетитора (Words to learn)',
     };
   }
@@ -285,18 +290,23 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
 
   const pushWord = (item: TutorFeedbackWordToAdd | null) => {
     if (!item || !item.en) return;
-    if (isJunkHeaderTerm(item.en)) return;
-    const key = normalizeWordKey(item.en);
+    const check = cleanAndValidateCandidateTerm(item.en);
+    if (check.rejectedReason || isJunkHeaderTerm(check.term)) return;
+    const key = normalizeWordKey(check.term);
     if (!key || seenWordKeys.has(key)) return;
     seenWordKeys.add(key);
-    wordsToLearn.push(item);
+    wordsToLearn.push({
+      ...item,
+      en: check.term,
+      isPhrase: check.term.includes(' '),
+    });
   };
 
   const pushBetterExpressions = (wrong: string, betterRaw: string, why: string) => {
     const candidates = betterRaw
       .split(/\s+\/\s+|\s+or\s+/i)
       .map((c) => stripMarkdownFormatting(c).replace(/^["“«']+|["”»']+$/g, '').trim())
-      .filter((c) => c && hasLatin(c) && !hasCyrillic(c) && c.length >= 2 && c.split(/\s+/).length <= 6);
+      .filter((c) => !cleanAndValidateCandidateTerm(c).rejectedReason && c.split(/\s+/).length <= 6);
 
     for (const candidate of candidates) {
       pushWord({
@@ -512,15 +522,16 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
     } else {
       let idx = 0;
       while (idx < wordsSectionLines.length) {
-        const cur = stripMarkdownFormatting(wordsSectionLines[idx].replace(/^[-•*]\s+/, ''));
+        const cur = stripMarkdownFormatting(stripListAndNumberNoise(wordsSectionLines[idx]));
         const next = wordsSectionLines[idx + 1]
-          ? stripMarkdownFormatting(wordsSectionLines[idx + 1])
+          ? stripMarkdownFormatting(stripListAndNumberNoise(wordsSectionLines[idx + 1]))
           : '';
         const third = wordsSectionLines[idx + 2]
           ? stripMarkdownFormatting(wordsSectionLines[idx + 2])
           : '';
 
-        if (hasLatin(cur) && !hasCyrillic(cur) && next && hasCyrillic(next) && !hasLatin(next)) {
+        const curCheck = cleanAndValidateCandidateTerm(cur);
+        if (!curCheck.rejectedReason && next && hasCyrillic(next) && !hasLatin(next)) {
           let exampleEn = '';
           let step = 2;
           if (third && hasLatin(third) && !hasCyrillic(third) && third.split(/\s+/).length >= 4) {
@@ -528,11 +539,11 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
             step = 3;
           }
           pushWord({
-            en: cur.trim(),
+            en: curCheck.term,
             uk: next.trim(),
             ipa: '',
             readingUk: '',
-            isPhrase: cur.trim().includes(' '),
+            isPhrase: curCheck.term.includes(' '),
             reasonUk: 'Зі списку репетитора (Words to learn)',
             ...(exampleEn ? { exampleEn } : {}),
           });
@@ -551,14 +562,17 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
       if (isJunkHeaderTerm(cleaned)) continue;
       const m = cleaned.match(/^([A-Za-z][A-Za-z\s'’/()-]{1,50}?)\s+[-–—:]\s+([А-ЯІЇЄҐа-яіїєґ].+)$/);
       if (m) {
-        pushWord({
-          en: m[1].trim(),
-          uk: m[2].trim(),
-          ipa: '',
-          readingUk: '',
-          isPhrase: m[1].trim().includes(' '),
-          reasonUk: 'Виділено з нотатки репетитора',
-        });
+        const check = cleanAndValidateCandidateTerm(m[1]);
+        if (!check.rejectedReason) {
+          pushWord({
+            en: check.term,
+            uk: m[2].trim(),
+            ipa: '',
+            readingUk: '',
+            isPhrase: check.term.includes(' '),
+            reasonUk: 'Виділено з нотатки репетитора',
+          });
+        }
       }
     }
   }
