@@ -178,12 +178,8 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     confusedWith: 'eradicate',
     situationUk:
       'Йдеться про офіційну систему, закон або практику (наприклад, шкільні оцінки чи застаріле правило), яку скасовують рішенням.',
-    correctOption: 'abolish (скасувати систему, правило чи інституцію)',
-    distractors: [
-      'eradicate (повністю викорінити хворобу або злочинність)',
-      'upgrade (технічно оновити пристрій або програму)',
-      'memorize (завчити факти напам’ять)',
-    ],
+    correctOption: 'abolish',
+    distractors: ['eradicate', 'upgrade', 'memorize'],
     explanationUk:
       'Системи, закони та інституції ми «abolish» (скасовуємо), а хвороби чи соціальні лиха — «eradicate» (викорінюємо).',
   },
@@ -192,12 +188,8 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     confusedWith: 'abolish',
     situationUk:
       'Потрібно сказати про повне знищення корупції, бідності чи хвороби так, щоб від них нічого не залишилося.',
-    correctOption: 'eradicate (повністю викорінити проблему чи хворобу)',
-    distractors: [
-      'abolish (офіційно скасувати закон або систему оцінювання)',
-      'hesitate (вагатися перед рішенням)',
-      'postpone (відкласти подію на пізніше)',
-    ],
+    correctOption: 'eradicate',
+    distractors: ['abolish', 'hesitate', 'postpone'],
     explanationUk:
       '«Eradicate» використовуємо для викорінення хвороб, бідності чи шкідливих явищ; для законів чи оцінок краще «abolish».',
   },
@@ -206,12 +198,8 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     confusedWith: 'improve',
     situationUk:
       'Ти говориш про покращення навичок, якості освіти або особистих знань, а не про заміну ноутбука чи тарифного плану.',
-    correctOption: 'improve (покращити якість, навички або систему загалом)',
-    distractors: [
-      'upgrade (підвищити клас/версію техніки, софту або підписки)',
-      'imply (натякнути без прямого формулювання)',
-      'ignore (свідомо не зважати на щось)',
-    ],
+    correctOption: 'improve',
+    distractors: ['upgrade', 'imply', 'ignore'],
     explanationUk:
       '«Upgrade» зазвичай означає перехід на вищу версію техніки чи сервісу; про навички й систему освіти природніше казати «improve».',
   },
@@ -219,13 +207,9 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     target: 'commission',
     confusedWith: 'committee',
     situationUk:
-      'Йдеться про групу викладачів чи експертів при школі/міністерстві, яка регулярно оцінює роботи або приймає рішення.',
-    correctOption: 'committee / board (комітет або рада експертів)',
-    distractors: [
-      'commission (частіше комісія з розслідування або відсоток за продаж)',
-      'curriculum (навчальна програма курсу)',
-      'criterion (один окремий критерій оцінки)',
-    ],
+      'Йдеться про групу викладачів чи експертів при школі або міністерстві, яка регулярно оцінює роботи та приймає рішення.',
+    correctOption: 'committee / board',
+    distractors: ['commission', 'curriculum', 'criterion'],
     explanationUk:
       'Для шкільної або екзаменаційної комісії природніше вживати «committee» чи «board», а не «commission».',
   },
@@ -234,12 +218,8 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     confusedWith: 'relay on',
     situationUk:
       'Хочеш сказати, що студенти не повинні сліпо покладатися лише на формальні оцінки.',
-    correctOption: 'rely on (покладатися на когось або щось)',
-    distractors: [
-      'relay on (помилка написання; relay означає передавати естафету чи сигнал)',
-      'reply on (неправильний прийменник; правильно reply to)',
-      'delay on (відкласти; не поєднується з «покладатися»)',
-    ],
+    correctOption: 'rely on',
+    distractors: ['relay on', 'reply on', 'delay on'],
     explanationUk:
       '«Rely on» = покладатися на щось; слово «relay» означає передавати сигнал або естафету.',
   },
@@ -247,13 +227,9 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     target: 'criteria',
     confusedWith: 'criterion',
     situationUk:
-      'Ти описуєш кілька стандартів (plural), за якими університет оцінює кандидатів.',
-    correctOption: 'clear criteria (множина: кілька критеріїв)',
-    distractors: [
-      'clear criterias (неіснуюча форма множини)',
-      'a criteria (помилка: артикль однини з формою множини)',
-      'clear criterion (однина: лише один критерій)',
-    ],
+      'Ти описуєш кілька стандартів (множина), за якими університет оцінює кандидатів.',
+    correctOption: 'clear criteria',
+    distractors: ['clear criterias', 'a criteria', 'clear criterion'],
     explanationUk:
       '«Criterion» — однина (one criterion), а «criteria» — уже множина (several criteria), без закінчення -s.',
   },
@@ -261,13 +237,9 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     target: 'his',
     confusedWith: 'him',
     situationUk:
-      'Потрібно сказати «його мотивація» або «його оцінка» (присвійний займенник перед іменником).',
-    correctOption: 'his motivation (присвійне «його» перед іменником)',
-    distractors: [
-      'him motivation (неправильно: him — це об’єктний займенник «йому/його» після дієслова)',
-      'he motivation (неправильно: he — це підмет «він»)',
-      'himself motivation (неправильно: зворотний займенник «сам себе»)',
-    ],
+      'Потрібно сказати «його мотивація» або «його оцінка» перед іменником.',
+    correctOption: 'his motivation',
+    distractors: ['him motivation', 'he motivation', 'himself motivation'],
     explanationUk:
       'Перед іменником завжди ставимо присвійний займенник «his» (his grades, his effort), а «him» — лише після дієслова чи прийменника (help him, tell him).',
   },
@@ -275,13 +247,9 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     target: 'affect',
     confusedWith: 'effect',
     situationUk:
-      'Потрібне дієслово: «Постійний стрес негативно впливає на концентрацію перед іспитами».',
-    correctOption: 'affect (дієслово: впливати на щось)',
-    distractors: [
-      'effect (іменник: наслідок, результат або ефект)',
-      'effort (іменник: зусилля)',
-      'afford (дієслово: дозволити собі фінансово)',
-    ],
+      'Обери дієслово для думки: «Постійний стрес негативно впливає на концентрацію перед іспитами».',
+    correctOption: 'affect',
+    distractors: ['effect', 'effort', 'afford'],
     explanationUk:
       '«Affect» — це дієслово (stress affects focus), тоді як «effect» найчастіше є іменником (have an effect on).',
   },
@@ -290,12 +258,8 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     confusedWith: 'less',
     situationUk:
       'Говориш про злічувані іменники у множині: «Студенти роблять менше помилок, коли розуміють правила».',
-    correctOption: 'fewer mistakes (для злічуваних іменників у множині)',
-    distractors: [
-      'less mistakes (розмовний огріх; less вживається з незлічуваними: less stress)',
-      'fewest mistakes (найвищий ступінь «найменше», без порівняння)',
-      'little mistakes (позначає «мало», а не порівняння «менше»)',
-    ],
+    correctOption: 'fewer mistakes',
+    distractors: ['less mistakes', 'fewest mistakes', 'little mistakes'],
     explanationUk:
       '«Fewer» використовуємо зі злічуваними іменниками у множині (fewer mistakes, fewer exams), а «less» — з незлічуваними (less pressure, less time).',
   },
@@ -303,13 +267,9 @@ const BUILTIN_CONFUSABLES: CuratedConfusable[] = [
     target: 'advice',
     confusedWith: 'advise',
     situationUk:
-      'Потрібен незлічуваний іменник: «Ментор дав мені дуже корисну пораду перед дебатами».',
-    correctOption: 'useful advice (незлічуваний іменник «порада»)',
-    distractors: [
-      'an advise (advise — це дієслово «радити», не іменник)',
-      'many advices (advice у англійській не має множини з -s)',
-      'useful advise (помилка: плутання дієслова advise з іменником)',
-    ],
+      'Обери форму для думки: «Ментор дав мені дуже корисну пораду перед дебатами».',
+    correctOption: 'useful advice',
+    distractors: ['an advise', 'many advices', 'useful advise'],
     explanationUk:
       '«Advice» (/ədˈvaɪs/) — незлічуваний іменник (a piece of advice), а «advise» (/ədˈvaɪz/) — дієслово (I advise you).',
   },
@@ -527,7 +487,7 @@ export function buildUsageNuanceQuestions(
       );
 
       const correctOption = `${betterClean}`;
-      const wrongOption = `${rule.wrongEn.trim()} (поширена помилка з твого мовлення)`;
+      const wrongOption = `${rule.wrongEn.trim()}`;
       const otherDistractors = deterministicPick(
         ['despite the fact that', 'regardless of', 'by all means', 'put off', 'turn down'].filter(
           (x) => normalizeKey(x) !== normalizeKey(betterClean) && normalizeKey(x) !== normalizeKey(rule.wrongEn)
@@ -541,7 +501,7 @@ export function buildUsageNuanceQuestions(
         targetEn: betterClean,
         targetUk: matchedWord?.uk || rule.titleUk,
         ipa: matchedWord?.ipa || null,
-        promptUk: `Яке формулювання є природнішим і граматично точним у ситуації: «${rule.titleUk}»?`,
+        promptUk: `Обери точне формулювання для контексту: «${rule.titleUk}»`,
         questionType: 'confused_pair',
         correctOption,
         options: deterministicPick(
@@ -586,30 +546,38 @@ export function buildUsageNuanceQuestions(
 
     const example = w.examplesJson?.[0]?.en || '';
     const mistakeHint = w.similarMistakesJson?.[0] || '';
+    const targetStyle = w.register || 'нейтральний';
     const situationDesc =
       mistakeHint ||
       (w.register === 'офіційна'
         ? `Офіційний виступ, есе чи діловий лист, де потрібно передати значення «${w.uk}».`
-        : `Природна розмова або дебати, коли хочеш влучно сказати «${w.uk}».`);
+        : `Жива розмова або дебати, коли хочеш влучно сказати «${w.uk}».`);
 
-    const correctOption = `${w.en} — доречно, бо передає «${w.uk}» (${w.register || 'нейтральний'} стиль)`;
+    const formatSituationOption = (ukMeaning: string, registerLabel?: string | null) =>
+      `Коли хочеш передати «${ukMeaning}» (${registerLabel || 'нейтральний'} стиль)`;
+
+    const correctOption = formatSituationOption(w.uk, targetStyle);
     const otherWords = deterministicPick(
-      allWords.filter((other) => other.id !== w.id),
+      allWords.filter(
+        (other) => other.id !== w.id && normalizeKey(other.uk) !== normalizeKey(w.uk)
+      ),
       `nuance:${w.id}:${w.en}`,
       3
     );
 
-    const distractors = otherWords.map(
-      (other) => `${other.en} — означає «${other.uk}»`
+    const distractors = otherWords.map((other) =>
+      formatSituationOption(other.uk, other.register)
     );
-    while (distractors.length < 3) {
-      distractors.push(
-        distractors.length === 0
-          ? 'Вживається лише в технічних інструкціях до обладнання'
-          : distractors.length === 1
-          ? 'Граматично можливе лише в пасивному стані минулого часу'
-          : 'Слово-паразит, якого варто уникати в аргументованій промові'
-      );
+    const fallbackScenarios = [
+      'Коли хочеш описати технічну поломку обладнання (діловий стиль)',
+      'Коли хочеш пояснити випадкову затримку транспорту (побутовий стиль)',
+      'Коли хочеш ввічливо перенести домовлену зустріч (нейтральний стиль)',
+    ];
+    for (const fallback of fallbackScenarios) {
+      if (distractors.length >= 3) break;
+      if (fallback !== correctOption && !distractors.includes(fallback)) {
+        distractors.push(fallback);
+      }
     }
 
     questions.push({
@@ -617,7 +585,9 @@ export function buildUsageNuanceQuestions(
       targetEn: w.en,
       targetUk: w.uk,
       ipa: w.ipa,
-      promptUk: `У якій ситуації доречно вжити слово «${w.en}» (${w.uk})?${example ? ` Контекст: "${example}"` : ''}`,
+      promptUk: example
+        ? `У якій ситуації природно використати «${w.en}»?\nКонтекст: "${example}"`
+        : `У якій ситуації природно використати «${w.en}»?`,
       questionType: 'situation',
       correctOption,
       options: deterministicPick([correctOption, ...distractors], `sit:${w.id}`, 4),

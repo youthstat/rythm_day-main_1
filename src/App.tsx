@@ -507,7 +507,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 lg:pb-8">
       {/* Top Bar: Plain App Title + Desktop Nav + Notifications Bell (Safe-Area Aware for iOS Home Screen) */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md pt-safe pl-safe pr-safe">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 pt-safe pl-safe pr-safe">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
           <button
             type="button"

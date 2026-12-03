@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Eye,
   EyeOff,
   FoldVertical,
   Layers,
@@ -126,6 +127,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
   const [currentFold, setCurrentFold] = useState<number>(1);
   const [currentInputs, setCurrentInputs] = useState<Record<string, string>>({});
   const [answersHistory, setAnswersHistory] = useState<Record<string, Record<number, string>>>({});
+  const [revealedHintKeys, setRevealedHintKeys] = useState<Record<string, boolean>>({});
   const [expandedWordKeys, setExpandedWordKeys] = useState<Record<string, boolean>>({});
   const [expandAllDetails, setExpandAllDetails] = useState(false);
   const [savingResults, setSavingResults] = useState(false);
@@ -208,6 +210,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
     setCurrentFold(1);
     setCurrentInputs({});
     setAnswersHistory({});
+    setRevealedHintKeys({});
     setExpandedWordKeys({});
     setExpandAllDetails(false);
     setPhase('PLAYING');
@@ -243,6 +246,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
     setTimeout(async () => {
       if (currentFold < TOTAL_FOLDS) {
         setCurrentInputs({});
+        setRevealedHintKeys({});
         setCurrentFold((prev) => prev + 1);
         setPhase('PLAYING');
         setTimeout(() => {
@@ -250,6 +254,7 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
         }, 60);
       } else {
         setCurrentInputs({});
+        setRevealedHintKeys({});
         setPhase('RESULTS');
         if (onCompleteRound) {
           setSavingResults(true);
@@ -513,6 +518,9 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
             const key = wordKey(word, idx);
             const promptText = isEnToUa ? word.en : word.uk;
             const value = currentInputs[key] || '';
+            const allowHintPeek = currentFold === 1 || currentFold === 2;
+            const hintVisible = allowHintPeek && Boolean(revealedHintKeys[key]);
+            const hintAnswer = isEnToUa ? word.uk : word.en;
 
             return (
               <div
@@ -536,18 +544,45 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
                       {isEnToUa && word.partOfSpeech && (
                         <p className="text-xs text-slate-400">{word.partOfSpeech}</p>
                       )}
+                      {hintVisible && (
+                        <p className="mt-1 text-xs font-semibold text-amber-300 break-words">
+                          {hintAnswer}
+                        </p>
+                      )}
                     </div>
                   </div>
-                  {isEnToUa && (
-                    <button
-                      type="button"
-                      onClick={() => speakEnglishWord(word.en, accent, word.audioUrl)}
-                      aria-label={`Speak ${word.en}`}
-                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-400 shrink-0"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {allowHintPeek && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedHintKeys((prev) => ({
+                            ...prev,
+                            [key]: !prev[key],
+                          }))
+                        }
+                        aria-label={hintVisible ? `Hide translation for ${promptText}` : `Show translation for ${promptText}`}
+                        className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                          hintVisible
+                            ? 'border-amber-600/70 bg-amber-950/40 text-amber-300'
+                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-amber-300'
+                        }`}
+                      >
+                        {hintVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        <span>{hintVisible ? 'Hide' : 'Hint'}</span>
+                      </button>
+                    )}
+                    {isEnToUa && (
+                      <button
+                        type="button"
+                        onClick={() => speakEnglishWord(word.en, accent, word.audioUrl)}
+                        aria-label={`Speak ${word.en}`}
+                        className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-emerald-400 shrink-0"
+                      >
+                        <Volume2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="sm:col-span-6">
@@ -585,7 +620,9 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800">
             <p className="text-xs text-slate-400">
-              Hints hidden. Press Enter to jump to the next row.
+              {currentFold <= 2
+                ? 'Tap Hint if stuck (Folds 1–2 only). Enter moves to the next row.'
+                : 'Hints removed on Folds 3–6. Enter moves to the next row.'}
             </p>
             <button
               type="button"

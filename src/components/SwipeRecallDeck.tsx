@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import type { WordItem } from '../types/app.ts';
-import { Check, RotateCcw, Shuffle, Volume2, X } from 'lucide-react';
+import { Check, RotateCcw, Shuffle, Trash2, Volume2, X } from 'lucide-react';
 
 interface SwipeRecallDeckProps {
   words: WordItem[];
@@ -50,6 +50,8 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
   const [knownCount, setKnownCount] = useState(0);
   const [repeatCount, setRepeatCount] = useState(0);
   const [revealed, setRevealed] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingWord, setDeletingWord] = useState(false);
 
   const lastPoolKeyRef = useRef<string>(poolKey);
   const lastFocusedRef = useRef<number | null | undefined>(focusedWordId);
@@ -73,6 +75,7 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
       setKnownCount(0);
       setRepeatCount(0);
       setRevealed(false);
+      setConfirmDeleteId(null);
       return;
     }
 
@@ -105,6 +108,25 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
     setKnownCount(0);
     setRepeatCount(0);
     setRevealed(false);
+    setConfirmDeleteId(null);
+  };
+
+  const handleDeleteCurrentWord = async () => {
+    if (!currentWord || currentWord.id <= 0 || deletingWord) return;
+    const targetId = currentWord.id;
+    setDeletingWord(true);
+    try {
+      await apiFetch(`/api/words/${targetId}`, { method: 'DELETE' });
+      setConfirmDeleteId(null);
+      setRevealed(false);
+      setQueue((prev) => prev.filter((w) => w.id !== targetId));
+      hasPendingRefreshRef.current = false;
+      onRefreshRef.current();
+    } catch {
+      // keep card if delete fails
+    } finally {
+      setDeletingWord(false);
+    }
   };
 
   const handleAnswer = (known: boolean) => {
@@ -145,6 +167,7 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
       });
     }
     setRevealed(false);
+    setConfirmDeleteId(null);
   };
 
   if (!currentWord) {
@@ -229,17 +252,52 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
               ? 'Повторення на сьогодні'
               : currentWord.partOfSpeech || 'Натисни картку для перекладу'}
           </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              speakEnglishWord(currentWord.en, accent, currentWord.audioUrl);
-            }}
-            aria-label={`Озвучити ${currentWord.en}`}
-            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-950/80 text-slate-300 hover:text-emerald-400"
+          <div
+            className="flex items-center gap-1.5"
+            onClick={(e) => e.stopPropagation()}
           >
-            <Volume2 className="h-3.5 w-3.5" />
-          </button>
+            {currentWord.id > 0 && (
+              confirmDeleteId === currentWord.id ? (
+                <div className="inline-flex items-center gap-1 rounded-xl border border-rose-800/80 bg-rose-950/90 px-2 py-1 text-[11px]">
+                  <span className="text-rose-200 font-medium">Видалити?</span>
+                  <button
+                    type="button"
+                    disabled={deletingWord}
+                    onClick={() => void handleDeleteCurrentWord()}
+                    className="rounded-md bg-rose-600 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    Так
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingWord}
+                    onClick={() => setConfirmDeleteId(null)}
+                    className="rounded-md bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:text-white"
+                  >
+                    Ні
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(currentWord.id)}
+                  aria-label={`Видалити ${currentWord.en}`}
+                  title="Видалити слово зі списку"
+                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-950/80 text-slate-400 hover:border-rose-800/70 hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => speakEnglishWord(currentWord.en, accent, currentWord.audioUrl)}
+              aria-label={`Озвучити ${currentWord.en}`}
+              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-xl border border-slate-800 bg-slate-950/80 text-slate-300 hover:text-emerald-400"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="my-auto py-3 text-center space-y-2">

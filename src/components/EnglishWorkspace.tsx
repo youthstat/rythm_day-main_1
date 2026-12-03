@@ -513,6 +513,8 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [isFlipped, setIsFlipped] = useState(false);
   const [flipKnownCount, setFlipKnownCount] = useState(0);
   const [flipUnknownCount, setFlipUnknownCount] = useState(0);
+  const [confirmDeleteFlipId, setConfirmDeleteFlipId] = useState<number | null>(null);
+  const [deletingFlipWord, setDeletingFlipWord] = useState(false);
   const [exIdx, setExIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [exResult, setExResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -772,6 +774,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     setIsFlipped(false);
     setFlipKnownCount(0);
     setFlipUnknownCount(0);
+    setConfirmDeleteFlipId(null);
   };
 
   const userWordsIdSignature = useMemo(
@@ -865,6 +868,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
 
     const reachedDeckEnd = cardIndex + 1 >= flipDeck.length;
     setIsFlipped(false);
+    setConfirmDeleteFlipId(null);
     setCardIndex(reachedDeckEnd ? 0 : cardIndex + 1);
 
     if (targetWordId > 0) {
@@ -879,6 +883,21 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           }
         })
         .catch(() => {});
+    }
+  };
+
+  const handleDeleteFlipWord = async (word: WordItem) => {
+    if (word.id <= 0 || deletingFlipWord) return;
+    setDeletingFlipWord(true);
+    try {
+      await apiFetch(`/api/words/${word.id}`, { method: 'DELETE' });
+      setConfirmDeleteFlipId(null);
+      setIsFlipped(false);
+      setUserWords((prev) => prev.filter((w) => w.id !== word.id));
+      setDueCards((prev) => prev.filter((d) => d.word.id !== word.id));
+      onRefresh();
+    } finally {
+      setDeletingFlipWord(false);
     }
   };
 
@@ -1895,7 +1914,41 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
+                          {currentFlipCard.word.id > 0 && (
+                            confirmDeleteFlipId === currentFlipCard.word.id ? (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-rose-800/80 bg-rose-950/80 px-2 py-0.5 text-[11px]">
+                                <span className="text-rose-200 font-medium">Видалити?</span>
+                                <button
+                                  type="button"
+                                  disabled={deletingFlipWord}
+                                  onClick={() => void handleDeleteFlipWord(currentFlipCard.word)}
+                                  className="rounded bg-rose-600 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                                >
+                                  Так
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingFlipWord}
+                                  onClick={() => setConfirmDeleteFlipId(null)}
+                                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300 hover:text-white"
+                                >
+                                  Ні
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteFlipId(currentFlipCard.word.id)}
+                                aria-label={`Видалити ${currentFlipCard.word.en}`}
+                                title="Видалити слово зі списку"
+                                className="inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-950/70 p-1 text-slate-400 hover:border-rose-800/70 hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )
+                          )}
                           <button
+                            type="button"
                             onClick={() =>
                               speakEnglishWord(
                                 currentFlipCard.word.en,
@@ -2126,57 +2179,58 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-                        <div className="space-y-1.5">
-                          {matchBatch.map((w) => {
-                            const isMatched = matchedIds.includes(w.id);
-                            const isSelected = matchSelectedEn === w.id;
-                            return (
-                              <button
-                                key={w.id}
-                                disabled={isMatched}
-                                onClick={() => setMatchSelectedEn(w.id)}
-                                className={`w-full min-h-[42px] rounded-xl border px-3 py-1.5 text-left transition-colors ${
-                                  isMatched
-                                    ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
-                                    : isSelected
-                                      ? 'border-emerald-400 bg-emerald-950/50 text-slate-50'
-                                      : 'border-slate-700 text-slate-100 hover:bg-slate-800'
-                                }`}
-                              >
-                                <span className="text-xs sm:text-sm font-semibold block break-words">{w.en}</span>
-                                {w.ipa && (
-                                  <span className="font-mono-script text-[10px] text-emerald-400 block">
-                                    {w.ipa}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="space-y-1.5">
-                          {shuffledUkBatch.map((w) => {
-                            const isMatched = matchedIds.includes(w.id);
-                            const isErr = matchErrorId === w.id;
-                            return (
-                              <button
-                                key={w.id}
-                                disabled={isMatched}
-                                onClick={() => handleMatchUkTap(w)}
-                                className={`w-full min-h-[42px] rounded-xl border px-3 py-1.5 text-left text-xs sm:text-sm transition-colors break-words ${
-                                  isMatched
-                                    ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300 opacity-55'
-                                    : isErr
-                                      ? 'border-rose-500 bg-rose-950/50 text-rose-200'
-                                      : 'border-slate-700 text-slate-200 hover:bg-slate-800'
-                                }`}
-                              >
-                                {w.uk}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      {(() => {
+                        const remainingEnBatch = matchBatch.filter((w) => !matchedIds.includes(w.id));
+                        const remainingUkBatch = shuffledUkBatch.filter((w) => !matchedIds.includes(w.id));
+                        if (remainingEnBatch.length === 0) return null;
+                        return (
+                          <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                            <div className="space-y-1.5">
+                              {remainingEnBatch.map((w) => {
+                                const isSelected = matchSelectedEn === w.id;
+                                return (
+                                  <button
+                                    key={w.id}
+                                    type="button"
+                                    onClick={() => setMatchSelectedEn(w.id)}
+                                    className={`w-full min-h-[42px] rounded-xl border px-3 py-1.5 text-left transition-colors ${
+                                      isSelected
+                                        ? 'border-emerald-400 bg-emerald-950/50 text-slate-50'
+                                        : 'border-slate-700 text-slate-100 hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <span className="text-xs sm:text-sm font-semibold block break-words">{w.en}</span>
+                                    {w.ipa && (
+                                      <span className="font-mono-script text-[11px] text-emerald-400 block">
+                                        {w.ipa}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="space-y-1.5">
+                              {remainingUkBatch.map((w) => {
+                                const isErr = matchErrorId === w.id;
+                                return (
+                                  <button
+                                    key={w.id}
+                                    type="button"
+                                    onClick={() => handleMatchUkTap(w)}
+                                    className={`w-full min-h-[42px] rounded-xl border px-3 py-1.5 text-left text-xs sm:text-sm transition-colors break-words ${
+                                      isErr
+                                        ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                        : 'border-slate-700 text-slate-200 hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {w.uk}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {matchBatch.every((w) => matchedIds.includes(w.id)) && matchBatch.length > 0 && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
@@ -2329,9 +2383,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                         <h3 className="text-sm sm:text-base font-bold text-slate-50 leading-snug">
                           {currentUsageQ.promptUk}
                         </h3>
-                        {currentUsageQ.ipa && (
+                        {(currentUsageQ.questionType === 'situation' || exResult !== null) && (
                           <p className="mt-1 font-mono-script text-xs text-emerald-400">
-                            {currentUsageQ.targetEn} · {currentUsageQ.ipa}
+                            {currentUsageQ.targetEn}
+                            {currentUsageQ.ipa ? ` · ${currentUsageQ.ipa}` : ''}
                           </p>
                         )}
                       </div>

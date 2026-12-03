@@ -35,10 +35,6 @@
   font-family: var(--font-mono);
 }
 
-.pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-
 .pl-safe {
   padding-left: env(safe-area-inset-left, 0px);
 }
@@ -49,6 +45,22 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 14px);
+}
+
+@media (min-width: 1024px) {
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+}
+
+@media (display-mode: standalone) {
+  .pt-safe {
+    padding-top: max(env(safe-area-inset-top, 0px), 38px);
+  }
 }
 
 .flip-perspective {
