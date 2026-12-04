@@ -302,7 +302,7 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
 
         <div className="my-auto py-3 text-center space-y-2">
           <h3 className="text-xl sm:text-2xl font-bold text-slate-50 leading-snug break-words">
-            {currentWord.en}
+            {currentWord.en || currentWord.uk}
           </h3>
           {currentWord.ipa && (
             <p className="font-mono-script text-xs text-emerald-400">{currentWord.ipa}</p>
@@ -311,7 +311,9 @@ export const SwipeRecallDeck: React.FC<SwipeRecallDeckProps> = ({
           {revealed ? (
             <div className="mt-3 pt-3 border-t border-slate-800 space-y-1.5">
               <p className="text-base sm:text-lg font-bold text-emerald-300 break-words">
-                {currentWord.uk}
+                {currentWord.en
+                  ? currentWord.uk || 'Без перекладу (можна додати у словнику)'
+                  : 'Без англійського відповідника'}
               </p>
               {currentWord.usageUk && (
                 <p className="text-[11px] text-slate-400 leading-relaxed">{currentWord.usageUk}</p>

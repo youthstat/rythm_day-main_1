@@ -30,20 +30,28 @@ import {
   type ParsedWordEntry,
 } from './wordEntryParser.ts';
 import {
-  buildTermCanonicalVariants,
   cleanAndValidateCandidateTerm,
   findCuratedEquivalent,
+  findSimilarWords,
+  findWordByUkrainian,
   findWordEquivalent,
   hasCyrillicChars,
   hasDigits,
+  hasLatinChars,
+  isTermEquivalentOrSimilar,
   isValidIpaFormat,
   normalizePartOfSpeechStrict,
+  STANDARD_WORD_FORMAT,
   stripListAndNumberNoise,
   validateUkrainianTranslation,
   validateWordBeforeSave,
   type RejectedImportEntry,
 } from './wordMatcherFormula.ts';
-import { expandWordCardData, verifyWordWithLinguisticAI } from './wordEnrichment.ts';
+import {
+  expandWordCardData,
+  lookupWordTranslationAndMeta,
+  verifyWordWithLinguisticAI,
+} from './wordEnrichment.ts';
 import {
   evaluatePassageTranslation,
   evaluateSingleTranslation,
@@ -85,11 +93,10 @@ import type {
   WordItem,
 } from '../types/app.ts';
 
-export const TUTOR_WORD_FORMAT_TEMPLATE =
-  '[вираз/слово] — [переклад українською] — [IPA /.../] — [частина мови] — Синоніми: [syn1, syn2] — Антоніми: [ant1, ant2] — Вживання: [коротке пояснення]';
+export const TUTOR_WORD_FORMAT_TEMPLATE = STANDARD_WORD_FORMAT;
 
 const STORE_KEY = 'rytm_dnya_local_store_v2';
-const CURRENT_CURATED_SEED_VERSION = 3;
+const CURRENT_CURATED_SEED_VERSION = 4;
 
 export interface LocalNoteItem {
   id: number;
@@ -593,15 +600,19 @@ function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
       changed = true;
     }
 
-    const termCheck = cleanAndValidateCandidateTerm(en);
-    if (termCheck.rejectedReason || /^hard work vs luck debate/i.test(en)) {
+    const hasValidEn = Boolean(en && !cleanAndValidateCandidateTerm(en).rejectedReason);
+    const hasValidUk = Boolean(uk && hasCyrillicChars(uk));
+    const termCheck = hasValidEn ? cleanAndValidateCandidateTerm(en) : { term: '' };
+
+    if ((!hasValidEn && !hasValidUk) || (en && /^hard work vs luck debate/i.test(en))) {
       tombstonesToAdd.push({ en: rawWord.en, partOfSpeech: rawWord.partOfSpeech });
       changed = true;
       continue;
     }
 
+    const finalEn = hasValidEn ? termCheck.term : '';
     if (
-      termCheck.term !== rawWord.en ||
+      finalEn !== (rawWord.en || '') ||
       uk !== (rawWord.uk || '') ||
       (ipa || null) !== (rawWord.ipa || null) ||
       (pos || null) !== (rawWord.partOfSpeech || null)
@@ -611,23 +622,68 @@ function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
 
     const normalizedItem = normalizeWordMetadata({
       ...rawWord,
-      en: termCheck.term,
+      en: finalEn,
       uk,
       ipa: ipa || null,
       partOfSpeech: pos || null,
     });
 
-    const dup = findWordEquivalent(normalizedItem.en, normalizedItem.partOfSpeech, repaired);
+    const dup = normalizedItem.en
+      ? findWordEquivalent(normalizedItem.en, normalizedItem.partOfSpeech, repaired)?.word
+      : normalizedItem.uk
+        ? findWordByUkrainian(normalizedItem.uk, repaired)
+        : undefined;
+
     if (dup) {
-      mergeMissingFieldsIntoWord(dup.word, {
-        term: normalizedItem.en,
-        translation: normalizedItem.uk,
-        ipa: normalizedItem.ipa || '',
-        partOfSpeech: normalizedItem.partOfSpeech || '',
-        synonyms: (normalizedItem.synonyms || []).map((s) => s.synonymEn),
-        antonyms: normalizedItem.antonymsJson || [],
-        usage: normalizedItem.usageUk || '',
+      const scoreWord = (w: WordItem) =>
+        (w.repetitionCount ?? w.card?.reps ?? 0) * 10 +
+        (w.aiVerified ? 6 : 0) +
+        (w.ipa ? 4 : 0) +
+        (w.uk ? 4 : 0) +
+        (w.en ? 4 : 0) +
+        (w.examplesJson?.length ?? 0) * 2 +
+        (w.synonyms?.length ?? 0);
+
+      const keepIncoming = scoreWord(normalizedItem) > scoreWord(dup);
+      const primary = keepIncoming ? normalizedItem : dup;
+      const secondary = keepIncoming ? dup : normalizedItem;
+
+      mergeMissingFieldsIntoWord(primary, {
+        term: secondary.en,
+        translation: secondary.uk,
+        ipa: secondary.ipa || '',
+        partOfSpeech: secondary.partOfSpeech || '',
+        synonyms: (secondary.synonyms || []).map((s) => s.synonymEn),
+        antonyms: secondary.antonymsJson || [],
+        usage: secondary.usageUk || '',
       });
+
+      if ((!primary.examplesJson || primary.examplesJson.length === 0) && secondary.examplesJson?.length) {
+        primary.examplesJson = secondary.examplesJson;
+      }
+      if ((!primary.collocationsJson || primary.collocationsJson.length === 0) && secondary.collocationsJson?.length) {
+        primary.collocationsJson = secondary.collocationsJson;
+      }
+      const maxReps = Math.max(
+        primary.repetitionCount ?? primary.card?.reps ?? 0,
+        secondary.repetitionCount ?? secondary.card?.reps ?? 0
+      );
+      primary.repetitionCount = maxReps;
+      if (primary.card) {
+        primary.card.reps = Math.max(primary.card.reps || 0, secondary.card?.reps || 0);
+      }
+      if (secondary.isInTodayRepeat) primary.isInTodayRepeat = true;
+      primary.correctDaysJson = Array.from(
+        new Set([...(primary.correctDaysJson || []), ...(secondary.correctDaysJson || [])])
+      );
+      primary.recentErrorDatesJson = Array.from(
+        new Set([...(primary.recentErrorDatesJson || []), ...(secondary.recentErrorDatesJson || [])])
+      );
+
+      if (keepIncoming) {
+        const dupIdx = repaired.indexOf(dup);
+        if (dupIdx !== -1) repaired[dupIdx] = primary;
+      }
       changed = true;
       continue;
     }
@@ -991,68 +1047,100 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return state.words.map((w) => normalizeWordMetadata(w)) as T;
   }
   if (path === '/api/words/preview' && method === 'POST') {
-    const rawEn = String(body.en || '');
-    const termCheck = cleanAndValidateCandidateTerm(rawEn);
-    if (termCheck.rejectedReason) {
-      throw new Error(`Некоректне слово: ${termCheck.rejectedReason}`);
+    const rawEn = normalizeSpaces(String(body.en || ''));
+    const rawUk = normalizeSpaces(String(body.uk || ''));
+    if (!rawEn && !rawUk) {
+      throw new Error('Введи хоча б англійське або українське слово.');
     }
-    const en = termCheck.term;
-    const uk = normalizeSpaces(String(body.uk || ''));
     const rawPos = normalizeSpaces(String(body.partOfSpeech || ''));
-    const pos = normalizePartOfSpeechStrict(rawPos) || rawPos;
-    const tempWord: WordItem = {
-      id: 0,
-      en,
-      uk: uk || en,
-      whereFound: null,
-      ipa: null,
-      readingUk: '',
-      audioUrl: null,
-      partOfSpeech: pos || null,
-      examplesJson: [],
-      collocationsJson: [],
-      antonymsJson: [],
-      similarMistakesJson: [],
-      zipfScore: 4.2,
-      frequencyLabel: 'Часто',
-      isNgsl: false,
-      spokenUsage: 'часто',
-      isAiEstimated: false,
-      isIpaAiGenerated: false,
-      needsReview: false,
-      register: 'нейтральне',
-      dataSource: 'manual',
-      status: 'нове',
-      repetitionCount: 0,
-      priority: 'high',
-      lastReviewedAt: null,
-      aiVerified: false,
-      aiCorrectedIpa: false,
-      aiCheckedAt: null,
-      correctDaysJson: [],
-      recentErrorDatesJson: [],
-      sentenceSuccessCount: 0,
-      createdAt: new Date().toISOString(),
-      synonyms: [],
-      categories: [],
-    };
-    const verification = await verifyWordWithLinguisticAI(tempWord);
-    const enriched = verification.word;
-    const dup = findDuplicateByTermAndPos(state.words, en, enriched.partOfSpeech || pos);
+    const lookup = await lookupWordTranslationAndMeta({
+      en: rawEn,
+      uk: rawUk,
+      partOfSpeech: rawPos,
+      existingWords: state.words,
+      allowRemote: true,
+    });
+    const en = lookup.en;
+    const uk = lookup.uk;
+    const pos = normalizePartOfSpeechStrict(lookup.partOfSpeech) || lookup.partOfSpeech;
+
+    let enriched: WordItem | null = null;
+    let verified = false;
+    let correctedIpa = false;
+    let needsReview = !en || !uk || !lookup.ipa;
+
+    if (en) {
+      const tempWord: WordItem = {
+        id: 0,
+        en,
+        uk: uk || '',
+        whereFound: null,
+        ipa: lookup.ipa || null,
+        readingUk: '',
+        audioUrl: null,
+        partOfSpeech: pos || null,
+        usageUk: lookup.usageUk || null,
+        examplesJson: lookup.examples || [],
+        collocationsJson: lookup.collocations || [],
+        antonymsJson: lookup.antonyms || [],
+        similarMistakesJson: [],
+        zipfScore: 4.2,
+        frequencyLabel: 'Часто',
+        isNgsl: false,
+        spokenUsage: 'часто',
+        isAiEstimated: false,
+        isIpaAiGenerated: false,
+        needsReview: false,
+        register: 'нейтральне',
+        dataSource: 'manual',
+        status: 'нове',
+        repetitionCount: 0,
+        priority: 'high',
+        lastReviewedAt: null,
+        aiVerified: false,
+        aiCorrectedIpa: false,
+        aiCheckedAt: null,
+        correctDaysJson: [],
+        recentErrorDatesJson: [],
+        sentenceSuccessCount: 0,
+        createdAt: new Date().toISOString(),
+        synonyms: toSynonymItems(lookup.synonyms || []),
+        categories: [],
+      };
+      const verification = await verifyWordWithLinguisticAI(tempWord);
+      enriched = verification.word;
+      verified = verification.verified;
+      correctedIpa = verification.correctedIpa;
+      needsReview = verification.needsReview;
+    }
+
+    const dup = en
+      ? findWordEquivalent(en, enriched?.partOfSpeech || pos, state.words)?.word || null
+      : uk
+        ? findWordByUkrainian(uk, state.words) || null
+        : null;
+    const similarWords = findSimilarWords(rawEn || rawUk, state.words, 5);
+    const finalUk = enriched?.uk || uk || '';
+
     return {
-      duplicate: dup || null,
+      duplicate: dup,
+      similarWords,
       preview: {
         enNormalized: en,
+        suggestedEn: !rawEn || lookup.swappedInputs ? en || null : null,
         spellingWarning: null,
-        translationMatch: true,
-        suggestedTranslationUk: null,
-        ipa: enriched.ipa || '',
+        translationMatch: Boolean(rawUk && finalUk),
+        suggestedTranslationUk: finalUk || null,
+        translationSource: lookup.translationSource,
+        swappedInputs: lookup.swappedInputs,
+        ipa: enriched?.ipa || lookup.ipa || '',
         readingUk: '',
-        audioUrl: enriched.audioUrl || '',
+        audioUrl: enriched?.audioUrl || '',
         isIpaAiGenerated: false,
-        partOfSpeech: enriched.partOfSpeech || '',
-        examples: enriched.examplesJson || [],
-        collocations: enriched.collocationsJson || [],
+        partOfSpeech: enriched?.partOfSpeech || pos || '',
+        usageUk: enriched?.usageUk || lookup.usageUk || '',
+        examples: enriched?.examplesJson || lookup.examples || [],
+        collocations: enriched?.collocationsJson || lookup.collocations || [],
         similarMistakes: [],
         zipfScore: 4.2,
         frequencyLabel: 'Часто',
@@ -1060,81 +1148,130 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         spokenUsage: 'часто',
         isAiEstimated: false,
         register: 'нейтральне',
-        dataSource: verification.verified ? 'ai_verified' : 'manual',
+        dataSource: verified ? 'ai_verified' : 'manual',
         suggestedCategories: [
           {
-            name: en.includes(' ') ? 'сталий вираз' : enriched.partOfSpeech || 'B2–C1',
+            name: en.includes(' ') ? 'сталий вираз' : enriched?.partOfSpeech || pos || 'B2–C1',
             type: en.includes(' ') ? 'тип' : 'рівень',
           },
         ],
-        synonyms: enriched.synonyms || [],
-        antonyms: enriched.antonymsJson || [],
-        aiVerified: verification.verified,
-        aiCorrectedIpa: verification.correctedIpa,
-        needsReview: verification.needsReview,
+        synonyms: enriched?.synonyms || toSynonymItems(lookup.synonyms || []),
+        antonyms: enriched?.antonymsJson || lookup.antonyms || [],
+        aiVerified: verified,
+        aiCorrectedIpa: correctedIpa,
+        needsReview,
       },
     } as T;
   }
   if (path === '/api/words' && method === 'POST') {
-    const termCheck = cleanAndValidateCandidateTerm(String(body.en || ''));
-    if (termCheck.rejectedReason) {
-      throw new Error(`Некоректне слово: ${termCheck.rejectedReason}`);
+    const rawEn = normalizeSpaces(String(body.en || ''));
+    const rawUk = normalizeSpaces(String(body.uk || ''));
+    if (!rawEn && !rawUk) {
+      throw new Error('Введи хоча б англійське або українське слово.');
     }
-    const ukCheck = validateUkrainianTranslation(String(body.uk || ''));
-    if (ukCheck.issue) {
-      throw new Error(`Некоректний переклад: ${ukCheck.issue}`);
-    }
-    const en = termCheck.term;
-    const uk = ukCheck.uk;
+
     const rawPos = body.partOfSpeech ? normalizeSpaces(String(body.partOfSpeech)) : '';
-    if (rawPos && hasDigits(rawPos)) {
-      throw new Error('Поле частини мови не може містити цифри.');
+    const lookup = await lookupWordTranslationAndMeta({
+      en: rawEn,
+      uk: rawUk,
+      ipa: String(body.ipa || ''),
+      partOfSpeech: rawPos,
+      existingWords: state.words,
+      allowRemote: body.autoVerify !== false,
+    });
+
+    const check = validateWordBeforeSave({
+      en: lookup.en,
+      uk: lookup.uk,
+      ipa: lookup.ipa || body.ipa,
+      partOfSpeech: lookup.partOfSpeech || rawPos,
+      requireRichMetadata: false,
+      allowSingleLanguage: true,
+    });
+    if (!check.ok) {
+      throw new Error(`Некоректний запис: ${check.reasons.join('; ')}`);
     }
-    const partOfSpeech = normalizePartOfSpeechStrict(rawPos) || rawPos;
-    const eqMatch = findWordEquivalent(en, partOfSpeech, state.words);
-    const dup = eqMatch?.word;
+
+    const en = check.cleanEn;
+    const uk = check.cleanUk;
+    const partOfSpeech = check.cleanPos;
+
+    const eqMatch = en
+      ? findWordEquivalent(en, partOfSpeech, state.words)
+      : null;
+    const ukDup = !eqMatch && !en && uk ? findWordByUkrainian(uk, state.words) : undefined;
+    const dup = eqMatch?.word || ukDup;
+
     if (dup && !body.allowAppendMeaning && !body.mergeMissing) {
+      // Якщо у наявного слова бракувало перекладу/IPA — тихо доповнюємо замість помилки
+      const merged = mergeMissingFieldsIntoWord(dup, {
+        term: en,
+        translation: uk,
+        ipa: normalizeIpa(body.ipa || lookup.ipa),
+        partOfSpeech,
+        synonyms: Array.isArray(body.synonyms)
+          ? body.synonyms.map((s: { synonymEn?: string } | string) =>
+              typeof s === 'string' ? s : s.synonymEn || ''
+            )
+          : lookup.synonyms,
+        antonyms: Array.isArray(body.antonyms) ? body.antonyms : lookup.antonyms,
+        usage: String(body.usageUk || lookup.usageUk || ''),
+      });
+      if (merged) {
+        saveState(state, false, true);
+        return dup as T;
+      }
       throw new Error(
-        `Знайдено відповідник «${dup.en}» (${dup.partOfSpeech || 'без част. мови'}, збіг: ${eqMatch?.matchType}) вже у словнику.`
+        `Слово «${dup.en || dup.uk}»${dup.uk && dup.en ? ` — ${dup.uk}` : ''} вже є у словнику.`
       );
     }
     if (dup) {
       mergeMissingFieldsIntoWord(dup, {
         term: en,
         translation: uk,
-        ipa: normalizeIpa(body.ipa),
+        ipa: normalizeIpa(body.ipa || lookup.ipa),
         partOfSpeech,
         synonyms: Array.isArray(body.synonyms)
           ? body.synonyms.map((s: { synonymEn?: string } | string) =>
               typeof s === 'string' ? s : s.synonymEn || ''
             )
-          : [],
-        antonyms: Array.isArray(body.antonyms) ? body.antonyms : [],
-        usage: String(body.usageUk || ''),
+          : lookup.synonyms,
+        antonyms: Array.isArray(body.antonyms) ? body.antonyms : lookup.antonyms,
+        usage: String(body.usageUk || lookup.usageUk || ''),
       });
       if (body.allowAppendMeaning && uk && !dup.uk.toLowerCase().includes(uk.toLowerCase())) {
-        dup.uk = `${dup.uk}; ${uk}`;
+        dup.uk = dup.uk ? `${dup.uk}; ${uk}` : uk;
       }
-      removeDeletedWordTombstones(state, en, partOfSpeech);
+      if (en) removeDeletedWordTombstones(state, en, partOfSpeech);
       saveState(state, false, true);
       return dup as T;
     }
 
-    removeDeletedWordTombstones(state, en, partOfSpeech);
+    if (en) removeDeletedWordTombstones(state, en, partOfSpeech);
     const now = new Date().toISOString();
+    const initialIpa = normalizeIpa(body.ipa || lookup.ipa) || null;
     const baseWord: WordItem = {
       id: ++state.nextId,
       en,
       uk,
       whereFound: body.whereFound || null,
-      ipa: normalizeIpa(body.ipa) || null,
+      ipa: initialIpa,
       readingUk: '',
       audioUrl: body.audioUrl || null,
       partOfSpeech: partOfSpeech || null,
-      usageUk: body.usageUk || null,
-      examplesJson: Array.isArray(body.examples) ? body.examples : [],
-      collocationsJson: Array.isArray(body.collocations) ? body.collocations : [],
-      antonymsJson: Array.isArray(body.antonyms) ? body.antonyms : [],
+      usageUk: body.usageUk || lookup.usageUk || null,
+      examplesJson:
+        Array.isArray(body.examples) && body.examples.length > 0
+          ? body.examples
+          : lookup.examples,
+      collocationsJson:
+        Array.isArray(body.collocations) && body.collocations.length > 0
+          ? body.collocations
+          : lookup.collocations,
+      antonymsJson:
+        Array.isArray(body.antonyms) && body.antonyms.length > 0
+          ? body.antonyms
+          : lookup.antonyms,
       similarMistakesJson: Array.isArray(body.similarMistakes) ? body.similarMistakes : [],
       zipfScore: body.zipfScore ?? null,
       frequencyLabel: body.frequencyLabel || 'Часто',
@@ -1142,7 +1279,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       spokenUsage: body.spokenUsage || 'часто',
       isAiEstimated: false,
       isIpaAiGenerated: false,
-      needsReview: Boolean(body.needsReview),
+      needsReview: Boolean(body.needsReview) || !en || !uk || !initialIpa,
       register: body.register || 'нейтральне',
       dataSource: body.dataSource || 'manual',
       status: 'нове',
@@ -1156,7 +1293,10 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       recentErrorDatesJson: [],
       sentenceSuccessCount: 0,
       createdAt: now,
-      synonyms: Array.isArray(body.synonyms) ? body.synonyms : [],
+      synonyms:
+        Array.isArray(body.synonyms) && body.synonyms.length > 0
+          ? body.synonyms
+          : toSynonymItems(lookup.synonyms),
       categories: Array.isArray(body.categories) ? body.categories : [],
       card: {
         due: now,
@@ -1167,7 +1307,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       },
     };
     const finalWord =
-      body.autoVerify === false
+      body.autoVerify === false || !en
         ? baseWord
         : (await verifyWordWithLinguisticAI(baseWord)).word;
     state.words.unshift(finalWord);
@@ -1179,7 +1319,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const parsed = parseWordBatchWithDiagnostics(rawInput);
     if (parsed.entries.length === 0 && parsed.rejected.length === 0) {
       throw new Error(
-        `Не вдалося розпізнати жодного запису. Використай формат:\n${TUTOR_WORD_FORMAT_TEMPLATE}`
+        'Не знайдено жодного слова у вставленому тексті. Можна вставити будь-який список (через «—», «-», «:», «|», таблицю, JSON або просто слова по одному в рядок).'
       );
     }
 
@@ -1195,74 +1335,113 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       buildRejectedWithEquivalentHint(r, state.words)
     );
 
-    for (const entry of parsed.entries) {
-      if (entry.formatIssues && entry.formatIssues.length > 0) {
-        rejectedEntries.push(rejectMalformedEntryWithEquivalent(entry, state.words));
-        continue;
-      }
+    // Обмежуємо кількість онлайн-запитів у великому імпорті, щоб інтерфейс залишався швидким
+    const allowRemoteForBatch = parsed.entries.length <= 20;
 
-      const strictCheck = validateWordBeforeSave({
+    for (const entry of parsed.entries) {
+      const lookup = await lookupWordTranslationAndMeta({
         en: entry.term,
         uk: entry.translation,
         ipa: entry.ipa,
         partOfSpeech: entry.partOfSpeech,
-        requireRichMetadata: true,
+        existingWords: state.words,
+        allowRemote: allowRemoteForBatch && (!entry.term || !entry.translation),
       });
-      if (!strictCheck.ok) {
+
+      const resolvedEn = lookup.en;
+      const resolvedUk = lookup.uk;
+      const resolvedIpa = normalizeIpa(entry.ipa || lookup.ipa);
+      const resolvedPos =
+        normalizePartOfSpeechStrict(entry.partOfSpeech || lookup.partOfSpeech) ||
+        entry.partOfSpeech ||
+        lookup.partOfSpeech;
+
+      const check = validateWordBeforeSave({
+        en: resolvedEn,
+        uk: resolvedUk,
+        ipa: resolvedIpa,
+        partOfSpeech: resolvedPos,
+        requireRichMetadata: false,
+        allowSingleLanguage: true,
+      });
+
+      if (!check.ok) {
         rejectedEntries.push(
           rejectMalformedEntryWithEquivalent(
-            { ...entry, formatIssues: strictCheck.reasons },
+            { ...entry, formatIssues: check.reasons },
             state.words
           )
         );
         continue;
       }
 
-      removeDeletedWordTombstones(state, strictCheck.cleanEn, strictCheck.cleanPos);
-      const eqMatch = findWordEquivalent(strictCheck.cleanEn, strictCheck.cleanPos, state.words);
-      if (eqMatch) {
-        const dup = eqMatch.word;
-        const updatedMissing = mergeMissingFieldsIntoWord(dup, {
-          ...entry,
-          term: strictCheck.cleanEn,
-          translation: strictCheck.cleanUk,
-          partOfSpeech: strictCheck.cleanPos,
-        });
-        if (!dup.aiVerified) {
-          const check = await verifyWordWithLinguisticAI(dup);
-          Object.assign(dup, check.word);
-          if (check.verified) verifiedCount += 1;
+      const enrichedEntry: ParsedWordEntry = {
+        ...entry,
+        term: check.cleanEn,
+        translation: check.cleanUk,
+        ipa: resolvedIpa,
+        partOfSpeech: check.cleanPos,
+        usage: entry.usage || lookup.usageUk,
+        synonyms: Array.from(new Set([...(entry.synonyms || []), ...(lookup.synonyms || [])])),
+        antonyms: Array.from(new Set([...(entry.antonyms || []), ...(lookup.antonyms || [])])),
+      };
+
+      if (enrichedEntry.term) {
+        removeDeletedWordTombstones(state, enrichedEntry.term, enrichedEntry.partOfSpeech);
+      }
+
+      const eqMatch = enrichedEntry.term
+        ? findWordEquivalent(enrichedEntry.term, enrichedEntry.partOfSpeech, state.words, {
+            allowFuzzy: true,
+          })
+        : null;
+      const ukDup =
+        !eqMatch && !enrichedEntry.term && enrichedEntry.translation
+          ? findWordByUkrainian(enrichedEntry.translation, state.words)
+          : undefined;
+      const existingWord = eqMatch?.word || ukDup;
+
+      if (existingWord) {
+        const updatedMissing = mergeMissingFieldsIntoWord(existingWord, enrichedEntry);
+        if (!existingWord.aiVerified && existingWord.en && allowRemoteForBatch) {
+          const ver = await verifyWordWithLinguisticAI(existingWord);
+          Object.assign(existingWord, ver.word);
+          if (ver.verified) verifiedCount += 1;
           else queuedCount += 1;
-          if (check.needsReview) needsReviewCount += 1;
+          if (ver.needsReview) needsReviewCount += 1;
         }
         if (updatedMissing) updatedCount += 1;
         equivalentMatchedCount += 1;
         matchedEquivalents.push({
-          input: entry.term,
-          matched: dup.en,
-          matchType: eqMatch.matchType,
+          input: entry.term || entry.translation,
+          matched: existingWord.en || existingWord.uk,
+          matchType: eqMatch?.matchType || 'ukrainian',
         });
-        processedWords.push(dup);
+        processedWords.push(existingWord);
         continue;
       }
 
-      const fresh = buildWordItemFromParsedEntry(
-        {
-          ...entry,
-          term: strictCheck.cleanEn,
-          translation: strictCheck.cleanUk,
-          partOfSpeech: strictCheck.cleanPos,
-        },
-        ++state.nextId,
-        'parsed_import'
-      );
-      const check = await verifyWordWithLinguisticAI(fresh);
-      if (check.verified) verifiedCount += 1;
-      else queuedCount += 1;
-      if (check.needsReview) needsReviewCount += 1;
+      const fresh = buildWordItemFromParsedEntry(enrichedEntry, ++state.nextId, 'parsed_import');
+      if (lookup.examples.length > 0 && (fresh.examplesJson?.length ?? 0) === 0) {
+        fresh.examplesJson = lookup.examples;
+      }
+      if (lookup.collocations.length > 0 && (fresh.collocationsJson?.length ?? 0) === 0) {
+        fresh.collocationsJson = lookup.collocations;
+      }
 
-      state.words.unshift(check.word);
-      processedWords.push(check.word);
+      if (fresh.en && (allowRemoteForBatch || findCuratedEquivalent(fresh.en, fresh.partOfSpeech))) {
+        const ver = await verifyWordWithLinguisticAI(fresh);
+        if (ver.verified) verifiedCount += 1;
+        else queuedCount += 1;
+        if (ver.needsReview) needsReviewCount += 1;
+        state.words.unshift(ver.word);
+        processedWords.push(ver.word);
+      } else {
+        queuedCount += 1;
+        if (fresh.needsReview) needsReviewCount += 1;
+        state.words.unshift(fresh);
+        processedWords.push(fresh);
+      }
       addedCount += 1;
     }
 
@@ -1281,6 +1460,15 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       matchedEquivalents,
       words: processedWords,
       requiredFormat: TUTOR_WORD_FORMAT_TEMPLATE,
+    } as T;
+  }
+  if (path === '/api/words/deduplicate' && method === 'POST') {
+    const before = state.words.length;
+    const changed = sanitizeAndRepairWordsInState(state);
+    if (changed) saveState(state, false, true);
+    return {
+      removedCount: Math.max(0, before - state.words.length),
+      totalCount: state.words.length,
     } as T;
   }
   if (path === '/api/words/verify-queue' && method === 'POST') {
@@ -1303,17 +1491,36 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const id = Number(path.split('/')[3]);
     const idx = state.words.findIndex((w) => w.id === id);
     if (idx === -1) throw new Error('Слово не знайдено');
-    const expanded = await expandWordCardData(state.words[idx]);
+    const target = state.words[idx];
+    if (!target.en?.trim() || !target.uk?.trim()) {
+      const lookup = await lookupWordTranslationAndMeta({
+        en: target.en,
+        uk: target.uk,
+        ipa: target.ipa || '',
+        partOfSpeech: target.partOfSpeech || '',
+        existingWords: state.words.filter((w) => w.id !== target.id),
+        allowRemote: true,
+      });
+      if (!target.en?.trim() && lookup.en) target.en = lookup.en;
+      if (!target.uk?.trim() && lookup.uk) target.uk = lookup.uk;
+      if (!target.ipa?.trim() && lookup.ipa) target.ipa = lookup.ipa;
+      if (!target.partOfSpeech?.trim() && lookup.partOfSpeech) {
+        target.partOfSpeech = lookup.partOfSpeech;
+      }
+    }
+    const expanded = await expandWordCardData(target);
     state.words[idx] = expanded;
-    saveState(state);
+    saveState(state, false, true);
     return { word: expanded } as T;
   }
   if (path === '/api/words/sync-curated' && method === 'POST') {
     const beforeCount = state.words.length;
+    sanitizeAndRepairWordsInState(state);
     state.curatedSeeded = false;
     state.curatedSeedVersion = 0;
     seedCuratedVocabularyIfNeeded(state);
-    saveState(state);
+    sanitizeAndRepairWordsInState(state);
+    saveState(state, false, true);
     return {
       addedCount: Math.max(0, state.words.length - beforeCount),
       totalCount: state.words.length,
@@ -1324,41 +1531,88 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const lines = csvText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (lines.length === 0) throw new Error('Порожній CSV');
     let importedCount = 0;
+    let updatedCount = 0;
     let skippedDuplicates = 0;
     let rejectedRows = 0;
+    const allowRemote = lines.length <= 20;
+
     for (let i = 0; i < lines.length; i++) {
-      const cols = lines[i]
-        .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
-        .map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim());
-      if (i === 0 && cols[0]?.toLowerCase() === 'en') continue;
-      const check = validateWordBeforeSave({
+      const line = lines[i];
+      const sep = line.includes('\t') ? '\t' : line.includes(';') && !line.includes(',') ? ';' : ',';
+      const cols =
+        sep === ','
+          ? line
+              .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
+              .map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim())
+          : line
+              .split(sep)
+              .map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim());
+
+      if (
+        i === 0 &&
+        /^(?:en|english|word|term|слово|англійська)$/i.test(cols[0] || '')
+      ) {
+        continue;
+      }
+
+      const lookup = await lookupWordTranslationAndMeta({
         en: cols[0] || '',
         uk: cols[1] || '',
-        ipa: normalizeIpa(cols[2] || ''),
+        ipa: cols[2] || '',
         partOfSpeech: cols[3] || '',
-        requireRichMetadata: true,
+        existingWords: state.words,
+        allowRemote: allowRemote && (!cols[0] || !cols[1]),
+      });
+
+      const check = validateWordBeforeSave({
+        en: lookup.en,
+        uk: lookup.uk,
+        ipa: lookup.ipa,
+        partOfSpeech: lookup.partOfSpeech,
+        requireRichMetadata: false,
+        allowSingleLanguage: true,
       });
       if (!check.ok) {
         rejectedRows += 1;
         continue;
       }
-      if (findWordEquivalent(check.cleanEn, check.cleanPos, state.words)) {
+
+      const existing = check.cleanEn
+        ? findWordEquivalent(check.cleanEn, check.cleanPos, state.words, { allowFuzzy: true })?.word
+        : check.cleanUk
+          ? findWordByUkrainian(check.cleanUk, state.words)
+          : undefined;
+
+      if (existing) {
+        const merged = mergeMissingFieldsIntoWord(existing, {
+          term: check.cleanEn,
+          translation: check.cleanUk,
+          ipa: lookup.ipa,
+          partOfSpeech: check.cleanPos,
+          synonyms: lookup.synonyms,
+          antonyms: lookup.antonyms,
+          usage: lookup.usageUk,
+        });
+        if (merged) updatedCount += 1;
         skippedDuplicates += 1;
         continue;
       }
-      removeDeletedWordTombstones(state, check.cleanEn, check.cleanPos);
+
+      if (check.cleanEn) removeDeletedWordTombstones(state, check.cleanEn, check.cleanPos);
+      const nowIso = new Date().toISOString();
       state.words.unshift({
         id: ++state.nextId,
         en: check.cleanEn,
         uk: check.cleanUk,
-        whereFound: cols[7] || null,
-        ipa: normalizeIpa(cols[2]) || null,
+        whereFound: cols[7] || 'CSV імпорт',
+        ipa: lookup.ipa || null,
         readingUk: '',
         audioUrl: null,
         partOfSpeech: check.cleanPos || null,
-        examplesJson: [],
-        collocationsJson: [],
-        antonymsJson: [],
+        usageUk: lookup.usageUk || null,
+        examplesJson: lookup.examples,
+        collocationsJson: lookup.collocations,
+        antonymsJson: lookup.antonyms,
         similarMistakesJson: [],
         zipfScore: null,
         frequencyLabel: cols[4] || 'Інколи',
@@ -1366,22 +1620,24 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         spokenUsage: 'інколи',
         isAiEstimated: false,
         isIpaAiGenerated: false,
-        needsReview: false,
+        needsReview: !check.cleanEn || !check.cleanUk || !lookup.ipa,
         register: cols[5] || 'нейтральне',
         dataSource: 'manual',
         status: (cols[6] as WordItem['status']) || 'нове',
+        repetitionCount: 0,
+        priority: 'high',
         correctDaysJson: [],
         recentErrorDatesJson: [],
         sentenceSuccessCount: 0,
-        createdAt: new Date().toISOString(),
-        synonyms: [],
+        createdAt: nowIso,
+        synonyms: toSynonymItems(lookup.synonyms),
         categories: [],
-        card: { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
+        card: { due: nowIso, scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
       });
       importedCount += 1;
     }
-    if (importedCount > 0) saveState(state, false, true);
-    return { importedCount, skippedDuplicates, rejectedRows } as T;
+    if (importedCount > 0 || updatedCount > 0) saveState(state, false, true);
+    return { importedCount, updatedCount, skippedDuplicates, rejectedRows } as T;
   }
   if (path === '/api/words/clear' && method === 'DELETE') {
     const deletedIds = new Set(state.words.map((w) => w.id));
@@ -1479,7 +1735,31 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const id = Number(path.split('/').pop());
     const idx = state.words.findIndex((w) => w.id === id);
     if (idx !== -1) {
-      state.words[idx] = { ...state.words[idx], ...body, readingUk: '' };
+      const updated: WordItem = {
+        ...state.words[idx],
+        ...body,
+        ipa: body.ipa !== undefined ? normalizeIpa(body.ipa) || null : state.words[idx].ipa,
+        readingUk: '',
+      };
+      if (updated.en?.trim()) {
+        const others = state.words.filter((w) => w.id !== id);
+        const dup = findWordEquivalent(updated.en, updated.partOfSpeech, others)?.word;
+        if (dup) {
+          mergeMissingFieldsIntoWord(dup, {
+            term: updated.en,
+            translation: updated.uk || '',
+            ipa: updated.ipa || '',
+            partOfSpeech: updated.partOfSpeech || '',
+            synonyms: (updated.synonyms || []).map((s) => s.synonymEn),
+            antonyms: updated.antonymsJson || [],
+            usage: updated.usageUk || '',
+          });
+          state.words = state.words.filter((w) => w.id !== id);
+          saveState(state, false, true);
+          return dup as T;
+        }
+      }
+      state.words[idx] = updated;
       saveState(state, false, true);
       return state.words[idx] as T;
     }
@@ -1748,7 +2028,13 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path.startsWith('/api/tutor-feedback/') && path.endsWith('/complete-words') && method === 'POST') {
     const feedbackId = Number(path.split('/')[3]);
     const rawInput = String(body.input || body.rawInput || '');
-    const res = await completePendingFeedbackWords(state, feedbackId, rawInput, today);
+    const res = await completePendingFeedbackWords(
+      state,
+      feedbackId,
+      rawInput,
+      today,
+      Boolean(body.savePendingAsIs)
+    );
     saveState(state, false, true);
     return res as T;
   }
@@ -2176,6 +2462,30 @@ export function exportLocalBackupJson(): string {
   return JSON.stringify(loadState(), null, 2);
 }
 
+function formatCleanSuggestedLine(parts: {
+  en?: string | null;
+  uk?: string | null;
+  ipa?: string | null;
+  pos?: string | null;
+  syns?: string[];
+  ants?: string[];
+  usage?: string | null;
+}): string {
+  const tokens = [parts.en, parts.uk, parts.ipa, parts.pos]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+  if (parts.syns && parts.syns.length > 0) {
+    tokens.push(`Синоніми: ${parts.syns.slice(0, 3).join(', ')}`);
+  }
+  if (parts.ants && parts.ants.length > 0) {
+    tokens.push(`Антоніми: ${parts.ants.slice(0, 3).join(', ')}`);
+  }
+  if (parts.usage && parts.usage.trim()) {
+    tokens.push(`Вживання: ${parts.usage.trim()}`);
+  }
+  return tokens.join(' — ');
+}
+
 function buildRejectedWithEquivalentHint(
   rej: RejectedImportEntry,
   words: WordItem[]
@@ -2184,27 +2494,39 @@ function buildRejectedWithEquivalentHint(
   if (!candidate || hasDigits(candidate)) {
     return rej;
   }
-  const dbMatch = findWordEquivalent(candidate, null, words);
+  const dbMatch = findWordEquivalent(candidate, null, words, { allowFuzzy: true });
   if (dbMatch) {
     const w = dbMatch.word;
-    const syns = (w.synonyms || [])
-      .map((s) => s.synonymEn)
-      .filter(Boolean)
-      .slice(0, 3)
-      .join(', ');
-    const ants = (w.antonymsJson || []).filter(Boolean).slice(0, 3).join(', ');
+    const syns = (w.synonyms || []).map((s) => s.synonymEn).filter(Boolean);
+    const ants = (w.antonymsJson || []).filter(Boolean);
     return {
       ...rej,
-      equivalentHint: `У словнику вже є відповідник (${dbMatch.matchType}): «${w.en}» — ${w.uk}${w.ipa ? ` ${w.ipa}` : ''}${w.partOfSpeech ? ` [${w.partOfSpeech}]` : ''}`,
-      suggestedTemplate: `${w.en} — ${w.uk || '[переклад українською]'} — ${w.ipa || '/.../'} — ${w.partOfSpeech || '[частина мови]'} — Синоніми: [${syns}] — Антоніми: [${ants}] — Вживання: [${w.usageUk || 'коротке пояснення'}]`,
+      equivalentHint: `У словнику вже є відповідник (${dbMatch.matchType}): «${w.en || w.uk}»${w.uk && w.en ? ` — ${w.uk}` : ''}${w.ipa ? ` ${w.ipa}` : ''}`,
+      suggestedTemplate: formatCleanSuggestedLine({
+        en: w.en,
+        uk: w.uk,
+        ipa: w.ipa,
+        pos: w.partOfSpeech,
+        syns,
+        ants,
+        usage: w.usageUk,
+      }),
     };
   }
-  const curated = findCuratedEquivalent(candidate, null);
+  const curated = findCuratedEquivalent(candidate, null, { allowFuzzy: true });
   if (curated) {
     return {
       ...rej,
-      equivalentHint: `Знайдено еталонний відповідник: «${curated.term}» — ${curated.translation} — ${curated.ipa} — ${curated.part_of_speech}`,
-      suggestedTemplate: `${curated.term} — ${curated.translation} — ${curated.ipa} — ${curated.part_of_speech} — Синоніми: [${(curated.synonyms || []).slice(0, 3).join(', ')}] — Антоніми: [${(curated.antonyms || []).slice(0, 3).join(', ')}] — Вживання: [${curated.usage || 'коротке пояснення'}]`,
+      equivalentHint: `Знайдено схоже слово у базі: «${curated.term}» — ${curated.translation}${curated.ipa ? ` ${curated.ipa}` : ''}`,
+      suggestedTemplate: formatCleanSuggestedLine({
+        en: curated.term,
+        uk: curated.translation,
+        ipa: curated.ipa,
+        pos: curated.part_of_speech,
+        syns: curated.synonyms,
+        ants: curated.antonyms,
+        usage: curated.usage,
+      }),
     };
   }
   return rej;
@@ -2220,30 +2542,52 @@ function rejectMalformedEntryWithEquivalent(
     reasons:
       entry.formatIssues && entry.formatIssues.length > 0
         ? entry.formatIssues
-        : ['неповне оформлення'],
-    suggestedTemplate: `${entry.term} — ${entry.translation || '[переклад українською]'} — ${entry.ipa || '/.../'} — ${entry.partOfSpeech || '[частина мови]'} — Синоніми: [${entry.synonyms.join(', ')}] — Антоніми: [${entry.antonyms.join(', ')}] — Вживання: [${entry.usage || 'коротке пояснення'}]`,
+        : ['не вдалося розпізнати слово'],
+    suggestedTemplate: formatCleanSuggestedLine({
+      en: entry.term,
+      uk: entry.translation,
+      ipa: entry.ipa,
+      pos: entry.partOfSpeech,
+      syns: entry.synonyms,
+      ants: entry.antonyms,
+      usage: entry.usage,
+    }),
   };
-  const dbMatch = findWordEquivalent(entry.term, entry.partOfSpeech, words);
+  const dbMatch = findWordEquivalent(entry.term, entry.partOfSpeech, words, { allowFuzzy: true });
   if (dbMatch) {
     const w = dbMatch.word;
-    const syns = (w.synonyms || [])
-      .map((s) => s.synonymEn)
-      .filter(Boolean)
-      .slice(0, 3)
-      .join(', ');
-    const ants = (w.antonymsJson || []).filter(Boolean).slice(0, 3).join(', ');
+    const syns = entry.synonyms.length
+      ? entry.synonyms
+      : (w.synonyms || []).map((s) => s.synonymEn).filter(Boolean);
+    const ants = entry.antonyms.length ? entry.antonyms : (w.antonymsJson || []).filter(Boolean);
     return {
       ...baseRej,
-      equivalentHint: `У словнику вже є відповідник (${dbMatch.matchType}): «${w.en}» — ${w.uk}${w.ipa ? ` ${w.ipa}` : ''}${w.partOfSpeech ? ` [${w.partOfSpeech}]` : ''}`,
-      suggestedTemplate: `${w.en} — ${entry.translation || w.uk || '[переклад українською]'} — ${entry.ipa || w.ipa || '/.../'} — ${entry.partOfSpeech || w.partOfSpeech || '[частина мови]'} — Синоніми: [${(entry.synonyms.length ? entry.synonyms.join(', ') : syns)}] — Антоніми: [${(entry.antonyms.length ? entry.antonyms.join(', ') : ants)}] — Вживання: [${entry.usage || w.usageUk || 'коротке пояснення'}]`,
+      equivalentHint: `У словнику вже є відповідник (${dbMatch.matchType}): «${w.en || w.uk}»${w.uk && w.en ? ` — ${w.uk}` : ''}${w.ipa ? ` ${w.ipa}` : ''}`,
+      suggestedTemplate: formatCleanSuggestedLine({
+        en: w.en,
+        uk: entry.translation || w.uk,
+        ipa: entry.ipa || w.ipa,
+        pos: entry.partOfSpeech || w.partOfSpeech,
+        syns,
+        ants,
+        usage: entry.usage || w.usageUk,
+      }),
     };
   }
-  const curated = findCuratedEquivalent(entry.term, entry.partOfSpeech);
+  const curated = findCuratedEquivalent(entry.term, entry.partOfSpeech, { allowFuzzy: true });
   if (curated) {
     return {
       ...baseRej,
-      equivalentHint: `Знайдено еталонний відповідник: «${curated.term}» — ${curated.translation} — ${curated.ipa} — ${curated.part_of_speech}`,
-      suggestedTemplate: `${curated.term} — ${entry.translation || curated.translation} — ${entry.ipa || curated.ipa} — ${entry.partOfSpeech || curated.part_of_speech} — Синоніми: [${(entry.synonyms.length ? entry.synonyms : curated.synonyms || []).slice(0, 3).join(', ')}] — Антоніми: [${(entry.antonyms.length ? entry.antonyms : curated.antonyms || []).slice(0, 3).join(', ')}] — Вживання: [${entry.usage || curated.usage || 'коротке пояснення'}]`,
+      equivalentHint: `Знайдено схоже слово у базі: «${curated.term}» — ${curated.translation}${curated.ipa ? ` ${curated.ipa}` : ''}`,
+      suggestedTemplate: formatCleanSuggestedLine({
+        en: curated.term,
+        uk: entry.translation || curated.translation,
+        ipa: entry.ipa || curated.ipa,
+        pos: entry.partOfSpeech || curated.part_of_speech,
+        syns: entry.synonyms.length ? entry.synonyms : curated.synonyms,
+        ants: entry.antonyms.length ? entry.antonyms : curated.antonyms,
+        usage: entry.usage || curated.usage,
+      }),
     };
   }
   return baseRej;
@@ -2287,6 +2631,7 @@ async function applyLocalTutorFeedback(
   const pendingWords: TutorFeedbackPendingWord[] = [];
   const seenPending = new Set<string>();
   const addedInThisBatch = new Set<string>();
+  const allowRemote = structured.wordsToLearn.length <= 20;
 
   for (const item of structured.wordsToLearn) {
     const termCheck = cleanAndValidateCandidateTerm(item.en);
@@ -2294,43 +2639,42 @@ async function applyLocalTutorFeedback(
     const cleanEn = termCheck.term;
     const key = cleanEn.toLowerCase();
 
-    if (addedInThisBatch.has(key) || findWordEquivalent(cleanEn, null, state.words)) {
+    if (
+      addedInThisBatch.has(key) ||
+      findWordEquivalent(cleanEn, null, state.words, { allowFuzzy: true })
+    ) {
       skippedPreviousCount += 1;
       continue;
     }
 
-    const ukCheck = validateUkrainianTranslation(item.uk || '');
-    if (ukCheck.issue) {
-      if (!seenPending.has(key)) {
-        seenPending.add(key);
-        const curatedHint = findCuratedEquivalent(cleanEn, null);
-        pendingWords.push({
-          en: cleanEn,
-          ...(curatedHint?.translation ? { uk: curatedHint.translation } : {}),
-          ...(curatedHint?.ipa ? { ipa: curatedHint.ipa } : {}),
-          ...(curatedHint?.part_of_speech ? { partOfSpeech: curatedHint.part_of_speech } : {}),
-          reasonUk: item.reasonUk,
-          ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
-          missingFields: ['переклад українською', 'IPA (/.../)', 'частина мови', 'синоніми/антоніми', 'вживання'],
-        });
-      }
-      continue;
-    }
+    const lookup = await lookupWordTranslationAndMeta({
+      en: cleanEn,
+      uk: item.uk || '',
+      ipa: item.ipa || '',
+      partOfSpeech: cleanEn.includes(' ') ? 'phrase' : '',
+      existingWords: state.words,
+      allowRemote,
+    });
 
+    const ukCheck = validateUkrainianTranslation(lookup.uk || '');
+    const resolvedUk = ukCheck.issue ? '' : ukCheck.uk;
     const nowIso = new Date().toISOString();
+
     const candidate: WordItem = {
       id: state.nextId + 1,
       en: cleanEn,
-      uk: ukCheck.uk,
+      uk: resolvedUk,
       whereFound: `Фідбек репетитора (${today})`,
-      ipa: item.ipa ? normalizeIpa(item.ipa) : null,
+      ipa: lookup.ipa || (item.ipa ? normalizeIpa(item.ipa) : null),
       readingUk: '',
       audioUrl: null,
-      partOfSpeech: cleanEn.includes(' ') ? 'phrase' : null,
-      usageUk: item.reasonUk || null,
-      examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: ukCheck.uk }] : [],
-      collocationsJson: [],
-      antonymsJson: [],
+      partOfSpeech: lookup.partOfSpeech || (cleanEn.includes(' ') ? 'phrase' : null),
+      usageUk: lookup.usageUk || item.reasonUk || null,
+      examplesJson: item.exampleEn
+        ? [{ en: item.exampleEn, uk: resolvedUk }, ...lookup.examples].slice(0, 3)
+        : lookup.examples,
+      collocationsJson: lookup.collocations,
+      antonymsJson: lookup.antonyms,
       similarMistakesJson: item.reasonUk ? [item.reasonUk] : [],
       zipfScore: null,
       frequencyLabel: 'Інколи',
@@ -2338,7 +2682,7 @@ async function applyLocalTutorFeedback(
       spokenUsage: 'інколи',
       isAiEstimated: false,
       isIpaAiGenerated: false,
-      needsReview: false,
+      needsReview: !resolvedUk,
       register: 'нейтральне',
       dataSource: 'tutor_feedback',
       status: 'нове',
@@ -2352,37 +2696,27 @@ async function applyLocalTutorFeedback(
       recentErrorDatesJson: [],
       sentenceSuccessCount: 0,
       createdAt: nowIso,
-      synonyms: [],
+      synonyms: toSynonymItems(lookup.synonyms),
       card: { due: nowIso, scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
     };
 
     const verification = await verifyWordWithLinguisticAI(candidate);
     const enriched = verification.word;
-    const strictCheck = validateWordBeforeSave({
-      en: enriched.en,
-      uk: enriched.uk,
-      ipa: enriched.ipa,
-      partOfSpeech: enriched.partOfSpeech,
-      requireRichMetadata: true,
-    });
     const missingFields = computeMissingWordFields(enriched);
 
-    // Якщо бракує перекладу, IPA або частини мови або формат невалідний —
-    // НЕ кладемо неповне слово в словник, повертаємо його користувачу в pendingWordsJson.
-    if (
-      !strictCheck.ok ||
-      missingFields.some((f) => f === 'переклад українською' || f === 'IPA (/.../)' || f === 'частина мови')
-    ) {
+    // Якщо немає навіть українського перекладу — додаємо в pendingWords (користувач може доповнити в будь-якому форматі або зберегти «як є»).
+    // Якщо переклад є — одразу зберігаємо в словник (навіть якщо для фрази немає IPA!).
+    if (!enriched.uk?.trim()) {
       if (!seenPending.has(key)) {
         seenPending.add(key);
         pendingWords.push({
           en: cleanEn,
-          uk: ukCheck.uk,
-          ipa: enriched.ipa || undefined,
-          partOfSpeech: enriched.partOfSpeech || undefined,
+          ...(enriched.ipa ? { ipa: enriched.ipa } : {}),
+          ...(enriched.partOfSpeech ? { partOfSpeech: enriched.partOfSpeech } : {}),
           reasonUk: item.reasonUk,
           ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
-          missingFields: Array.from(new Set([...missingFields, ...strictCheck.reasons])),
+          missingFields:
+            missingFields.length > 0 ? missingFields : ['переклад українською'],
         });
       }
       continue;
@@ -2425,7 +2759,7 @@ async function applyLocalTutorFeedback(
     rawText,
     summaryUk:
       pendingWords.length > 0
-        ? `Фідбек збережено: ${processedCount} слів додано в словник, ще ${pendingWords.length} слів очікують додаткової інформації у вказаному форматі.`
+        ? `Фідбек збережено: ${processedCount} слів додано в словник, ще ${pendingWords.length} без перекладу — можна доповнити в будь-якому форматі або зберегти як є.`
         : `Проаналізовано новий фідбек: знайдено ${foundCount} слів/виразів, додано ${processedCount} та сформовано ${structured.rules.length} правил.`,
     nextLessonTopicUk:
       structured.titleHintUk ||
@@ -2491,15 +2825,40 @@ async function completePendingFeedbackWords(
   state: LocalStoreState,
   feedbackId: number,
   rawInput: string,
-  today: string
+  today: string,
+  savePendingAsIs = false
 ) {
-  const parsed = parseWordBatchWithDiagnostics(rawInput);
-  if (parsed.entries.length === 0 && parsed.rejected.length === 0) {
-    throw new Error(`Не вдалося розпізнати жодного рядка. Використай формат:\n${TUTOR_WORD_FORMAT_TEMPLATE}`);
-  }
-
   const fb = (state.tutorFeedbacks || []).find((f) => f.id === feedbackId);
   if (!fb) throw new Error('Фідбек не знайдено');
+
+  const parsed: {
+    entries: ParsedWordEntry[];
+    rejected: RejectedImportEntry[];
+    ignoredCount: number;
+  } = savePendingAsIs
+    ? {
+        entries: (fb.pendingWordsJson || []).map((pw) => ({
+          term: pw.en,
+          translation: pw.uk || '',
+          ipa: pw.ipa || '',
+          partOfSpeech: pw.partOfSpeech || '',
+          synonyms: [],
+          antonyms: [],
+          usage: pw.reasonUk || '',
+          exampleEn: pw.exampleEn,
+          formatIssues: [],
+          rawLine: pw.en,
+        })),
+        rejected: [],
+        ignoredCount: 0,
+      }
+    : parseWordBatchWithDiagnostics(rawInput);
+
+  if (parsed.entries.length === 0 && parsed.rejected.length === 0) {
+    throw new Error(
+      'Не вдалося знайти жодного слова. Встав список у будь-якому зручному форматі (слово — переклад, таблиця, JSON або просто слова по рядках).'
+    );
+  }
 
   const addedWords: NonNullable<TutorFeedbackItem['wordsToAddJson']> = [];
   const stillIncomplete: TutorFeedbackPendingWord[] = [];
@@ -2507,147 +2866,170 @@ async function completePendingFeedbackWords(
     buildRejectedWithEquivalentHint(r, state.words)
   );
   const matchedEquivalents: Array<{ input: string; matched: string; matchType: string }> = [];
-  const resolvedCanonicalKeys = new Set<string>();
+  const resolvedTerms: string[] = [];
 
-  const registerResolvedKeys = (term: string) => {
-    const v = buildTermCanonicalVariants(term);
-    if (v.exact) resolvedCanonicalKeys.add(v.exact);
-    for (const c of v.canonical) resolvedCanonicalKeys.add(c);
-    for (const m of v.morphological) resolvedCanonicalKeys.add(m);
-  };
+  const allowRemote = parsed.entries.length <= 20;
 
   for (const entry of parsed.entries) {
-    if (entry.formatIssues && entry.formatIssues.length > 0) {
-      rejectedEntries.push(rejectMalformedEntryWithEquivalent(entry, state.words));
-      stillIncomplete.push({
-        en: entry.term,
-        uk: entry.translation || undefined,
-        ipa: entry.ipa || undefined,
-        partOfSpeech: entry.partOfSpeech || undefined,
-        reasonUk: `Невірне оформлення: ${entry.formatIssues.join(', ')}`,
-        missingFields: entry.formatIssues,
-      });
-      continue;
-    }
+    // Підбираємо схоже слово з очікуваного списку фідбеку (якщо є невелика різниця у формі/написанні)
+    const matchedPending = (fb.pendingWordsJson || []).find(
+      (pw) =>
+        (entry.term && isTermEquivalentOrSimilar(pw.en, entry.term, 0.78)) ||
+        (!entry.term &&
+          entry.translation &&
+          pw.uk &&
+          pw.uk.toLowerCase().includes(entry.translation.toLowerCase()))
+    );
 
-    const strictCheck = validateWordBeforeSave({
-      en: entry.term,
-      uk: entry.translation,
-      ipa: entry.ipa,
-      partOfSpeech: entry.partOfSpeech,
-      requireRichMetadata: true,
+    const lookup = await lookupWordTranslationAndMeta({
+      en: entry.term || matchedPending?.en || '',
+      uk: entry.translation || matchedPending?.uk || '',
+      ipa: entry.ipa || matchedPending?.ipa || '',
+      partOfSpeech: entry.partOfSpeech || matchedPending?.partOfSpeech || '',
+      existingWords: state.words,
+      allowRemote: allowRemote && !(entry.translation || matchedPending?.uk),
     });
-    if (!strictCheck.ok) {
+
+    const resolvedEn = lookup.en || entry.term || matchedPending?.en || '';
+    const resolvedUk = lookup.uk || entry.translation || matchedPending?.uk || '';
+    const resolvedIpa = normalizeIpa(entry.ipa || matchedPending?.ipa || lookup.ipa);
+    const resolvedPos =
+      normalizePartOfSpeechStrict(
+        entry.partOfSpeech || matchedPending?.partOfSpeech || lookup.partOfSpeech
+      ) ||
+      entry.partOfSpeech ||
+      matchedPending?.partOfSpeech ||
+      lookup.partOfSpeech ||
+      '';
+
+    const check = validateWordBeforeSave({
+      en: resolvedEn,
+      uk: resolvedUk,
+      ipa: resolvedIpa,
+      partOfSpeech: resolvedPos,
+      requireRichMetadata: false,
+      allowSingleLanguage: true,
+    });
+    if (!check.ok) {
       rejectedEntries.push(
         rejectMalformedEntryWithEquivalent(
-          { ...entry, formatIssues: strictCheck.reasons },
+          { ...entry, formatIssues: check.reasons },
           state.words
         )
       );
-      stillIncomplete.push({
-        en: entry.term,
-        uk: entry.translation || undefined,
-        reasonUk: `Відхилено через формат: ${strictCheck.reasons.join(', ')}`,
-        missingFields: strictCheck.reasons,
-      });
       continue;
     }
 
-    removeDeletedWordTombstones(state, strictCheck.cleanEn, strictCheck.cleanPos);
-    const eqMatch = findWordEquivalent(strictCheck.cleanEn, strictCheck.cleanPos, state.words);
-    if (eqMatch) {
-      const dup = eqMatch.word;
-      mergeMissingFieldsIntoWord(dup, {
-        ...entry,
-        term: strictCheck.cleanEn,
-        translation: strictCheck.cleanUk,
-        partOfSpeech: strictCheck.cleanPos,
-      });
-      const check = await verifyWordWithLinguisticAI(dup);
-      Object.assign(dup, check.word);
-      registerResolvedKeys(entry.term);
-      registerResolvedKeys(dup.en);
+    const enrichedEntry: ParsedWordEntry = {
+      ...entry,
+      term: check.cleanEn,
+      translation: check.cleanUk,
+      ipa: resolvedIpa,
+      partOfSpeech: check.cleanPos,
+      usage: entry.usage || lookup.usageUk || matchedPending?.reasonUk || '',
+      exampleEn: entry.exampleEn || matchedPending?.exampleEn,
+      synonyms: Array.from(new Set([...(entry.synonyms || []), ...(lookup.synonyms || [])])),
+      antonyms: Array.from(new Set([...(entry.antonyms || []), ...(lookup.antonyms || [])])),
+    };
+
+    if (enrichedEntry.term) {
+      removeDeletedWordTombstones(state, enrichedEntry.term, enrichedEntry.partOfSpeech);
+    }
+
+    const eqMatch = enrichedEntry.term
+      ? findWordEquivalent(enrichedEntry.term, enrichedEntry.partOfSpeech, state.words, {
+          allowFuzzy: true,
+        })
+      : null;
+    const ukDup =
+      !eqMatch && !enrichedEntry.term && enrichedEntry.translation
+        ? findWordByUkrainian(enrichedEntry.translation, state.words)
+        : undefined;
+    const existingWord = eqMatch?.word || ukDup;
+
+    if (existingWord) {
+      mergeMissingFieldsIntoWord(existingWord, enrichedEntry);
+      if (existingWord.en && allowRemote) {
+        const ver = await verifyWordWithLinguisticAI(existingWord);
+        Object.assign(existingWord, ver.word);
+      }
+      if (entry.term) resolvedTerms.push(entry.term);
+      if (existingWord.en) resolvedTerms.push(existingWord.en);
+      if (matchedPending?.en) resolvedTerms.push(matchedPending.en);
       matchedEquivalents.push({
-        input: entry.term,
-        matched: dup.en,
-        matchType: eqMatch.matchType,
+        input: entry.term || entry.translation,
+        matched: existingWord.en || existingWord.uk,
+        matchType: eqMatch?.matchType || 'ukrainian',
       });
       addedWords.push({
-        en: dup.en,
-        uk: dup.uk,
-        ipa: dup.ipa || '',
+        en: existingWord.en || existingWord.uk,
+        uk: existingWord.uk,
+        ipa: existingWord.ipa || '',
         readingUk: '',
-        isPhrase: dup.en.includes(' '),
-        reasonUk: `Доповнено через відповідник (${dup.en}) у фідбеку (${today})`,
+        isPhrase: (existingWord.en || '').includes(' '),
+        reasonUk: `Оновлено наявне слово (${existingWord.en || existingWord.uk}) з фідбеку (${today})`,
       });
       continue;
     }
 
     const fresh = buildWordItemFromParsedEntry(
-      {
-        ...entry,
-        term: strictCheck.cleanEn,
-        translation: strictCheck.cleanUk,
-        partOfSpeech: strictCheck.cleanPos,
-      },
+      enrichedEntry,
       state.nextId + 1,
       'tutor_feedback'
     );
     fresh.whereFound = `Фідбек репетитора (${fb.date || today})`;
-    const check = await verifyWordWithLinguisticAI(fresh);
-    const enriched = check.word;
-    const missing = computeMissingWordFields(enriched);
-    if (missing.some((f) => f === 'переклад українською' || f === 'IPA (/.../)' || f === 'частина мови')) {
-      stillIncomplete.push({
-        en: strictCheck.cleanEn,
-        uk: strictCheck.cleanUk,
-        ipa: enriched.ipa || undefined,
-        partOfSpeech: enriched.partOfSpeech || undefined,
-        reasonUk: 'Ще бракує обов’язкових полів — уточніть у списку',
-        missingFields: missing,
-      });
-      continue;
+    if (lookup.examples.length > 0 && (fresh.examplesJson?.length ?? 0) === 0) {
+      fresh.examplesJson = lookup.examples;
+    }
+    if (lookup.collocations.length > 0 && (fresh.collocationsJson?.length ?? 0) === 0) {
+      fresh.collocationsJson = lookup.collocations;
     }
 
-    enriched.id = ++state.nextId;
-    state.words.unshift(enriched);
-    registerResolvedKeys(enriched.en);
+    const finalWord =
+      fresh.en && (allowRemote || findCuratedEquivalent(fresh.en, fresh.partOfSpeech))
+        ? (await verifyWordWithLinguisticAI(fresh)).word
+        : fresh;
+
+    finalWord.id = ++state.nextId;
+    state.words.unshift(finalWord);
+    if (finalWord.en) resolvedTerms.push(finalWord.en);
+    if (entry.term) resolvedTerms.push(entry.term);
+    if (matchedPending?.en) resolvedTerms.push(matchedPending.en);
     addedWords.push({
-      en: enriched.en,
-      uk: enriched.uk,
-      ipa: enriched.ipa || '',
+      en: finalWord.en || finalWord.uk,
+      uk: finalWord.uk,
+      ipa: finalWord.ipa || '',
       readingUk: '',
-      isPhrase: enriched.en.includes(' '),
-      reasonUk: `Доповнено до фідбеку (${fb.date || today})`,
+      isPhrase: (finalWord.en || '').includes(' '),
+      reasonUk: `Додано з фідбеку (${fb.date || today})`,
     });
   }
 
   for (const item of state.tutorFeedbacks || []) {
     if (!item.pendingWordsJson || item.pendingWordsJson.length === 0) continue;
-    item.pendingWordsJson = item.pendingWordsJson.filter((pw) => {
-      const v = buildTermCanonicalVariants(pw.en);
-      return !(
-        resolvedCanonicalKeys.has(v.exact) ||
-        v.canonical.some((c) => resolvedCanonicalKeys.has(c)) ||
-        v.morphological.some((m) => m.length >= 3 && resolvedCanonicalKeys.has(m))
-      );
-    });
-    if (item.id === feedbackId && stillIncomplete.length > 0) {
-      const existingPendingKeys = new Set(item.pendingWordsJson.map((p) => p.en.trim().toLowerCase()));
-      for (const s of stillIncomplete) {
-        if (!existingPendingKeys.has(s.en.trim().toLowerCase())) {
-          item.pendingWordsJson.push(s);
-        }
-      }
-    }
+    item.pendingWordsJson = item.pendingWordsJson.filter(
+      (pw) =>
+        !resolvedTerms.some((rt) => isTermEquivalentOrSimilar(pw.en, rt, 0.78)) &&
+        !findWordEquivalent(pw.en, pw.partOfSpeech, state.words)
+    );
   }
 
-  fb.wordsToAddJson = [...(fb.wordsToAddJson || []), ...addedWords];
-  fb.processedCount = fb.wordsToAddJson.length;
+  // Дедуплікуємо wordsToAddJson у самому фідбеку
+  const existingAddedKeys = new Set(
+    (fb.wordsToAddJson || []).map((w) => w.en.trim().toLowerCase())
+  );
+  for (const aw of addedWords) {
+    const k = aw.en.trim().toLowerCase();
+    if (!existingAddedKeys.has(k)) {
+      existingAddedKeys.add(k);
+      fb.wordsToAddJson = [...(fb.wordsToAddJson || []), aw];
+    }
+  }
+  fb.processedCount = fb.wordsToAddJson?.length ?? 0;
   fb.summaryUk =
     (fb.pendingWordsJson?.length ?? 0) > 0
-      ? `Фідбек збережено: ${fb.processedCount} слів додано, ще ${fb.pendingWordsJson?.length} очікують додаткової інформації.`
-      : `Усі слова з фідбеку (${fb.processedCount}) повністю доповнено та збережено в базі даних.`;
+      ? `Фідбек збережено: ${fb.processedCount} слів додано, ще ${fb.pendingWordsJson?.length} очікують уточнення.`
+      : `Усі слова з фідбеку (${fb.processedCount}) збережено в базі даних.`;
 
   return {
     feedback: fb,
@@ -2669,5 +3051,6 @@ export function importLocalBackupJson(jsonText: string) {
     ...parsed,
     user: parsed.user || current.user,
   };
-  saveState(merged);
+  sanitizeAndRepairWordsInState(merged);
+  saveState(merged, false, true);
 }

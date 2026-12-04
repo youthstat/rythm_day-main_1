@@ -2,12 +2,17 @@ import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
   cleanAndValidateCandidateTerm,
   cleanSpaces,
+  extractIpaCandidate,
   findWordEquivalent,
+  hasCyrillicChars,
   hasDigits,
+  hasLatinChars,
+  isPlaceholderToken,
   isValidIpaFormat,
   normalizePartOfSpeechStrict,
   STANDARD_WORD_FORMAT,
   stripListAndNumberNoise,
+  unwrapTemplateBrackets,
   validateUkrainianTranslation,
   type RejectedImportEntry,
 } from './wordMatcherFormula.ts';
@@ -20,6 +25,7 @@ export interface ParsedWordEntry {
   synonyms: string[];
   antonyms: string[];
   usage: string;
+  exampleEn?: string;
   formatIssues?: string[];
   rawLine?: string;
 }
@@ -30,16 +36,21 @@ export interface BatchParseResult {
   ignoredCount: number;
 }
 
-/** Нормалізує текст: прибирає зайві пробіли та уніфікує розділювач «—». */
+/** Нормалізує текст: прибирає зайві пробіли. */
 export function normalizeSpaces(text: string): string {
   return cleanSpaces(text);
 }
 
 export function normalizeIpa(raw: string | null | undefined): string {
-  const cleaned = normalizeSpaces(String(raw || ''));
+  const extracted = extractIpaCandidate(String(raw || ''));
+  if (extracted) return extracted;
+  const cleaned = normalizeSpaces(String(raw || ''))
+    .replace(/^(?:ipa|транскрипція(?:\s+ipa)?)\s*[:\-]?\s*/i, '')
+    .trim();
   if (!cleaned) return '';
-  const inner = cleaned.replace(/^\[|\]$/g, '').replace(/^\/|\/$/g, '').trim();
-  if (!inner) return '';
+  const inner = cleaned.replace(/^\[+|\]+$/g, '').replace(/^\/+|\/+$/g, '').trim();
+  if (!inner || /^\.{2,}$/.test(inner)) return '';
+  if (hasCyrillicChars(inner) || hasDigits(inner)) return '';
   return `/${inner}/`;
 }
 
@@ -57,217 +68,601 @@ export function wordDuplicateKey(term: string, partOfSpeech?: string | null): st
 
 function parseListField(raw: string): string[] {
   const cleaned = raw
-    .replace(/^(Синоніми|Synonyms|Антоніми|Antonyms)\s*:\s*/i, '')
-    .replace(/^\[|\]$/g, '')
+    .replace(/^(?:Синоніми|Син\.?|Synonyms|Syn\.?|Антоніми|Ант\.?|Antonyms|Ant\.?)\s*[:\-]?\s*/i, '')
+    .replace(/^\[+|\]+$/g, '')
     .trim();
-  if (!cleaned || cleaned === '—' || cleaned === '-' || /^немає$/i.test(cleaned)) {
+  if (!cleaned || isPlaceholderToken(cleaned)) {
     return [];
   }
   return cleaned
-    .split(/[,;]/)
-    .map((s) => normalizeSpaces(s.replace(/^["']|["']$/g, '')))
-    .filter((s) => Boolean(s) && !hasDigits(s) && !/^\[.+\]$/.test(s));
+    .split(/[,;·•\/]+/)
+    .map((s) =>
+      normalizeSpaces(
+        unwrapTemplateBrackets(s)
+          .replace(/^["'«“”]+|["'»“”]+$/g, '')
+          .replace(/\.$/, '')
+      )
+    )
+    .filter((s) => Boolean(s) && !hasDigits(s) && !isPlaceholderToken(s) && s.length <= 60);
 }
 
 function buildSuggestedLineTemplate(term: string, uk: string, ipa: string, pos: string): string {
-  return `${term || '[вираз/слово]'} — ${uk || '[переклад українською]'} — ${
-    ipa || '/.../'
-  } — ${pos || '[частина мови]'} — Синоніми: [...] — Антоніми: [...] — Вживання: [...]`;
+  const parts = [term || 'слово', uk || 'переклад'];
+  if (ipa) parts.push(ipa);
+  if (pos) parts.push(pos);
+  return parts.join(' — ');
 }
 
+const MD_TABLE_SEP_RE = /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?)?\s*\|?$/;
+
+const IGNORABLE_LINE_PATTERNS = [
+  /^```/,
+  /^#{1,6}\s+/,
+  /^\/\//,
+  /^[-=_*~]{3,}$/,
+  /^\*{0,2}(?:примітка|note|підказка|tip)\s*:\*{0,2}\s*/i,
+  /^поверни\s+додаткову\s+інформацію\b/i,
+  /^список\s+слів\s*:?$/i,
+  /^формат(?:\s+списку|\s+повернення)?\s*:?$/i,
+  /^ось\s+(?:список|доповнений|заповнений|переклад|відповідь|слова|твої|оновлений|готовий)/i,
+  /^звичайно[,!.]?\s*ось\b/i,
+  /^добре[,!.]?\s*ось\b/i,
+  /^готово[,!.]?\s*$/i,
+  /^якщо\s+(?:потрібно|хочеш|треба)\b/i,
+  /^here(?:'s|\s+is|\s+are)\s+the\b/i,
+  /^sure[,!.]?\s*(?:here\b|$)/i,
+  /^of\s+course[,!.]?\s*(?:here\b|$)/i,
+  /^let\s+me\s+know\b/i,
+  /^feel\s+free\b/i,
+  /^words\s+to\s+learn\s*:?$/i,
+  /^new\s+words\s*:?$/i,
+  /^vocabulary\s*:?$/i,
+  /^нові\s+слова\s*:?$/i,
+  /^слова\s+(?:для|на)\s+вивчення\s*:?$/i,
+];
+
+function isTemplateOrHeaderLine(stripped: string): boolean {
+  const lower = stripped.toLowerCase();
+
+  // Ігноруємо сам рядок-шаблон (і старий з [...], і новий без дужок)
+  if (
+    (lower.includes('[вираз') && lower.includes('[переклад')) ||
+    (lower.includes('[слово') && lower.includes('[переклад')) ||
+    (lower.includes('syn1, syn2') && lower.includes('ant1, ant2')) ||
+    (lower.includes('слово — переклад') && lower.includes('/ipa/')) ||
+    (lower.includes('вираз/слово') && lower.includes('переклад українською')) ||
+    (lower.includes('en,uk,ipa') && lower.includes('partofspeech'))
+  ) {
+    return true;
+  }
+
+  // Ігноруємо заголовки таблиць (Word | Translation | IPA | POS)
+  const flatCells = lower
+    .replace(/^\|+|\|+$/g, '')
+    .split(/\s*[|;\t,]\s*|\s*[—–]\s*/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (flatCells.length >= 2) {
+    const headerWords = new Set([
+      'en',
+      'uk',
+      'ua',
+      'english',
+      'ukrainian',
+      'word',
+      'words',
+      'term',
+      'phrase',
+      'expression',
+      'translation',
+      'meaning',
+      'ipa',
+      'transcription',
+      'pronunciation',
+      'pos',
+      'part of speech',
+      'partofspeech',
+      'synonyms',
+      'antonyms',
+      'usage',
+      'example',
+      'examples',
+      'context',
+      'notes',
+      'note',
+      'слово',
+      'вираз',
+      'слово/вираз',
+      'вираз/слово',
+      'англійська',
+      'англійською',
+      'українська',
+      'українською',
+      'переклад',
+      'значення',
+      'транскрипція',
+      'частина мови',
+      'синоніми',
+      'антоніми',
+      'вживання',
+      'приклад',
+      'приклади',
+      'контекст',
+      'примітка',
+      'частота',
+      'frequencylabel',
+      'register',
+      'status',
+      'wherefound',
+      '#',
+      '№',
+    ]);
+    const headerHits = flatCells.filter((c) => headerWords.has(c)).length;
+    if (headerHits >= Math.min(2, flatCells.length) && headerHits >= Math.ceil(flatCells.length * 0.6)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Витягує іменовані секції з кінця/середини рядка:
+ * "Синоніми: ...", "Антоніми: ...", "Вживання: ...", "Приклад: ...",
+ * зберігаючи тире «—» усередині тексту пояснень.
+ */
+function extractLabeledSections(line: string): {
+  coreText: string;
+  synonyms: string[];
+  antonyms: string[];
+  usage: string;
+  exampleEn: string;
+  ipa: string;
+  partOfSpeech: string;
+} {
+  const synonyms: string[] = [];
+  const antonyms: string[] = [];
+  let usage = '';
+  let exampleEn = '';
+  let ipa = '';
+  let partOfSpeech = '';
+
+  const labelRe =
+    /(?:^|[\s|;—–―]+|\s+-\s+)(Синоніми|Син\.?|Synonyms|Syn\.?|Антоніми|Ант\.?|Antonyms|Ant\.?|Вживання|Usage|Контекст|Context|Пояснення|Explanation|Примітка|Note|Приклад(?:и)?|Example(?:s)?|Частина\s+мови|Part\s+of\s+speech|POS|Транскрипція(?:\s+IPA)?|IPA)\s*:\s*/gi;
+
+  const matches: Array<{ index: number; end: number; label: string; rawStart: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = labelRe.exec(line)) !== null) {
+    matches.push({
+      index: m.index,
+      end: m.index + m[0].length,
+      label: m[1].toLowerCase().replace(/\./g, ''),
+      rawStart: m.index,
+    });
+  }
+
+  if (matches.length === 0) {
+    return { coreText: line, synonyms, antonyms, usage, exampleEn, ipa, partOfSpeech };
+  }
+
+  const coreText = line
+    .slice(0, matches[0].rawStart)
+    .replace(/[\s|;—–―\-]+$/, '')
+    .trim();
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].rawStart : line.length;
+    const rawVal = line
+      .slice(cur.end, nextStart)
+      .replace(/^[\s|;—–―]+|[\s|;—–―]+$/g, '')
+      .trim();
+    const val = unwrapTemplateBrackets(rawVal);
+    if (!val) continue;
+
+    if (/^(?:синоніми|син|synonyms|syn)$/.test(cur.label)) {
+      synonyms.push(...parseListField(val));
+    } else if (/^(?:антоніми|ант|antonyms|ant)$/.test(cur.label)) {
+      antonyms.push(...parseListField(val));
+    } else if (/^(?:приклад|приклади|example|examples)$/.test(cur.label)) {
+      if (!exampleEn) exampleEn = val.replace(/^["'«“”]+|["'»“”]+$/g, '').trim();
+    } else if (/^(?:частина\s+мови|part\s+of\s+speech|pos)$/.test(cur.label)) {
+      const p = normalizePartOfSpeechStrict(val);
+      if (p) partOfSpeech = p;
+      else if (!partOfSpeech && val.length <= 30 && !hasDigits(val)) partOfSpeech = val;
+    } else if (/^(?:ipa|транскрипція(?:\s+ipa)?)$/.test(cur.label)) {
+      const candidate = extractIpaCandidate(val) || normalizeIpa(val);
+      if (candidate && isValidIpaFormat(candidate)) ipa = candidate;
+    } else {
+      // Вживання / Контекст / Пояснення / Примітка
+      if (!isPlaceholderToken(val)) {
+        usage = usage ? `${usage}; ${val}` : val;
+      }
+    }
+  }
+
+  return { coreText, synonyms, antonyms, usage, exampleEn, ipa, partOfSpeech };
+}
+
+/**
+ * Розбирає один рядок у будь-якому зручному форматі.
+ * Ніколи не відхиляє валідне слово через відсутність IPA, частини мови, перекладу,
+ * квадратні дужки шаблону або інший порядок колонок.
+ */
 function parseFormattedWordLineDetailed(line: string): {
   kind: 'ok' | 'rejected' | 'ignored';
   entry?: ParsedWordEntry;
   rejected?: RejectedImportEntry;
 } {
   const raw = line.trim();
+  if (!raw || MD_TABLE_SEP_RE.test(raw)) {
+    return { kind: 'ignored' };
+  }
+
+  if (IGNORABLE_LINE_PATTERNS.some((re) => re.test(raw))) {
+    return { kind: 'ignored' };
+  }
+
+  // Прибираємо зовнішні | для markdown-таблиць
+  let working = raw;
+  if (working.startsWith('|') && working.endsWith('|')) {
+    working = working.slice(1, -1).trim();
+  }
+
+  const stripped = stripListAndNumberNoise(working);
+  if (!stripped || IGNORABLE_LINE_PATTERNS.some((re) => re.test(stripped))) {
+    return { kind: 'ignored' };
+  }
+
+  if (isTemplateOrHeaderLine(stripped)) {
+    return { kind: 'ignored' };
+  }
+
+  // Якщо рядок містить лише цифри, дати, час, пунктуацію — пропускаємо тихо
   if (
-    !raw ||
-    raw.startsWith('#') ||
-    raw.startsWith('//') ||
-    /^-{3,}$/.test(raw) ||
-    /^\*\*Примітка:\*\*/i.test(raw)
+    /^[\d\s.,:/\-–—()%№#]+$/.test(stripped) ||
+    /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(stripped) ||
+    /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(stripped)
   ) {
     return { kind: 'ignored' };
   }
 
-  // Прибираємо буліти та нумерацію списків (1., 2), (3), - , * , • )
-  const stripped = stripListAndNumberNoise(raw);
-  if (!stripped) {
+  // Зрізаємо хвіст "— бракує: ..." якщо користувач вставив рядок зі скопійованого промпту
+  const withoutMissingHint = stripped.replace(/\s*[—–\-]\s*бракує\s*:.+$/i, '').trim();
+
+  // Крок 1: витягуємо іменовані секції (Синоніми:, Антоніми:, Вживання:, Приклад:, IPA:, Частина мови:)
+  const labeled = extractLabeledSections(withoutMissingHint);
+  let core = labeled.coreText;
+  let ipa = labeled.ipa;
+  let partOfSpeech = labeled.partOfSpeech;
+  const synonyms = [...labeled.synonyms];
+  const antonyms = [...labeled.antonyms];
+  let usage = labeled.usage;
+  let exampleEn = labeled.exampleEn;
+
+  if (!core) {
     return { kind: 'ignored' };
   }
 
-  // Якщо рядок складається лише з цифр, дати, часу або рахунку — ігноруємо/відхиляємо без додавання
-  if (/^[\d\s.,:/\-–—()%]+$/.test(stripped)) {
-    return {
-      kind: 'rejected',
-      rejected: {
-        raw,
-        termCandidate: stripped,
-        reasons: ['рядок містить лише числа/символи, а не слово'],
-        suggestedTemplate: STANDARD_WORD_FORMAT,
-      },
-    };
-  }
-
-  // Ігноруємо службові рядки з шаблоном або вступні пояснення
-  if (
-    stripped.includes('[вираз]') &&
-    stripped.includes('[переклад]')
-  ) {
-    return { kind: 'ignored' };
-  }
-
-  // Розділяємо за «—», «–», «―» (з пробілами або без) чи « - » (тільки з пробілами, щоб не ламати слова через дефіс), «|» та табуляцію
-  const parts = stripped
-    .split(/\s*[—–―]\s*|\s+-\s+|\s*\|\s*|\t+/)
-    .map((p) => normalizeSpaces(p))
-    .filter(Boolean);
-
-  if (parts.length < 2) {
-    const termCheck = cleanAndValidateCandidateTerm(stripped);
-    return {
-      kind: 'rejected',
-      rejected: {
-        raw,
-        termCandidate: termCheck.term || stripped.slice(0, 60),
-        reasons: [
-          termCheck.rejectedReason ||
-            'невірний формат: бракує розділювача «—» та перекладу українською',
-        ],
-        suggestedTemplate: buildSuggestedLineTemplate(
-          termCheck.rejectedReason ? '' : termCheck.term,
-          '',
-          '',
-          ''
-        ),
-      },
-    };
-  }
-
-  const termValidation = cleanAndValidateCandidateTerm(parts[0]);
-  const ukValidation = validateUkrainianTranslation(parts[1]);
-
-  if (termValidation.rejectedReason) {
-    // Якщо у першій колонці змішано "english (переклад)" і далі йде IPA, сформуємо готовий виправлений шаблон
-    const mixedParen = parts[0].match(/^([A-Za-z][^()]*?)\s*\(([А-ЯІЇЄҐа-яіїєґ][^)]+)\)\s*$/);
-    const extractedTerm = mixedParen ? cleanSpaces(mixedParen[1]) : '';
-    const extractedUk = mixedParen ? cleanSpaces(mixedParen[2]) : ukValidation.uk;
-    let recoveredIpa = '';
-    let recoveredPos = '';
-    for (let i = 1; i < parts.length; i += 1) {
-      const p = normalizeSpaces(parts[i].replace(/^(?:IPA|Транскрипція)\s*:\s*/i, ''));
-      if (!recoveredIpa && isValidIpaFormat(p) && !/[а-яіїєґА-ЯІЇЄҐ]/.test(p)) {
-        recoveredIpa = normalizeIpa(p);
-      } else if (!recoveredPos) {
-        recoveredPos = normalizePartOfSpeechStrict(parts[i]);
-      }
-    }
-    return {
-      kind: 'rejected',
-      rejected: {
-        raw,
-        termCandidate: extractedTerm || termValidation.term || parts[0],
-        reasons: [
-          mixedParen
-            ? 'український переклад у дужках біля англійського слова — виправте порядок колонок за шаблоном'
-            : termValidation.rejectedReason,
-        ],
-        suggestedTemplate: buildSuggestedLineTemplate(
-          extractedTerm,
-          extractedUk,
-          recoveredIpa,
-          recoveredPos
-        ),
-      },
-    };
-  }
-
-  let ipa = '';
-  let partOfSpeech = '';
-  let synonyms: string[] = [];
-  let antonyms: string[] = [];
-  let usage = '';
-  const formatIssues: string[] = [];
-
-  if (ukValidation.issue) {
-    // Перевіримо, чи у 2-й колонці випадково не IPA замість перекладу
-    const possibleCol2Ipa = normalizeSpaces(parts[1].replace(/^(?:IPA|Транскрипція)\s*:\s*/i, ''));
+  // Крок 2: вибираємо найкращий розділювач колонок
+  let parts: string[] = [];
+  if (core.includes('\t')) {
+    parts = core.split(/\t+/);
+  } else if (core.includes('|')) {
+    parts = core.split(/\s*\|\s*/);
+  } else if (/[—–―]|\s+-\s+/.test(core)) {
+    parts = core.split(/\s*[—–―]\s*|\s+-\s+/);
+  } else if (/\s*=\s*|\s*(?:→|->|=>)\s*/.test(core)) {
+    parts = core.split(/\s*=\s*|\s*(?:→|->|=>)\s*/);
+  } else if (/;/.test(core)) {
+    parts = core.split(/\s*;\s*/);
+  } else if (/^[^:]{1,80}:\s+.+$/.test(core) && !/^https?:/i.test(core)) {
+    const colonIdx = core.indexOf(':');
+    parts = [core.slice(0, colonIdx), core.slice(colonIdx + 1)];
+  } else if (/,/.test(core)) {
+    // CSV-подібний рядок: "abolish, скасувати, /əˈbɒlɪʃ/, verb" — ділимо тільки якщо по різні боки різні типи полів
+    const csvCols = core
+      .split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/)
+      .map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim())
+      .filter(Boolean);
     if (
-      (/^\[.*\]$/.test(possibleCol2Ipa) ||
-        /^\/.*\/$/.test(possibleCol2Ipa) ||
-        /[ɑɒæɛɜɪɔʊʌəʃʒθðŋˈˌː]/.test(possibleCol2Ipa)) &&
-      isValidIpaFormat(possibleCol2Ipa)
+      csvCols.length >= 2 &&
+      ((hasLatinChars(csvCols[0]) && !hasCyrillicChars(csvCols[0]) && hasCyrillicChars(csvCols[1])) ||
+        (hasCyrillicChars(csvCols[0]) && !hasLatinChars(csvCols[0]) && hasLatinChars(csvCols[1])) ||
+        csvCols.length >= 3)
     ) {
-      ipa = normalizeIpa(possibleCol2Ipa);
-      formatIssues.push('переплутані колонки: у 2-й колонці IPA замість українського перекладу');
+      parts = csvCols;
     } else {
-      formatIssues.push(ukValidation.issue);
+      parts = [core];
+    }
+  } else {
+    parts = [core];
+  }
+
+  parts = parts
+    .map((p) => normalizeSpaces(unwrapTemplateBrackets(p) || p))
+    .map((p) => normalizeSpaces(p))
+    .filter((p) => Boolean(p) && !isPlaceholderToken(p));
+
+  if (parts.length === 0) {
+    return { kind: 'ignored' };
+  }
+
+  // Якщо вийшла 1 частина — перевіряємо вбудовані формати:
+  // "abolish /əˈbɒlɪʃ/ (verb) скасувати", "abolish (скасувати)", "abolish  скасувати", "скасувати (abolish)"
+  let enTerm = '';
+  let ukTrans = '';
+  const extraParts: string[] = [];
+
+  const stripInlineIpaAndPos = (chunk: string): string => {
+    let s = chunk;
+    // Витягуємо вбудоване /ipa/ якщо воно всередині рядка поруч зі словом
+    if (!ipa) {
+      const inlineSlashIpa = s.match(/\s+(?:IPA\s*[:\-]?\s*)?(\/[^/\n]{2,60}\/)(?=\s|$|[,;()])/i);
+      if (inlineSlashIpa && isValidIpaFormat(inlineSlashIpa[1])) {
+        const extracted = extractIpaCandidate(inlineSlashIpa[1]);
+        if (extracted) {
+          ipa = extracted;
+          s = normalizeSpaces(s.replace(inlineSlashIpa[0], ' '));
+        }
+      }
+    }
+    if (!ipa) {
+      const inlineBracketIpa = s.match(/\s+(\[[^\]]*[ɑɒæɛɜɪɔʊʌəʃʒθðŋˈˌː][^\]]*\])(?=\s|$|[,;()])/);
+      if (inlineBracketIpa && isValidIpaFormat(inlineBracketIpa[1])) {
+        const extracted = extractIpaCandidate(inlineBracketIpa[1]);
+        if (extracted) {
+          ipa = extracted;
+          s = normalizeSpaces(s.replace(inlineBracketIpa[0], ' '));
+        }
+      }
+    }
+    // Витягуємо частину мови у дужках, напр. "abolish (verb)" або "abolish (v.)"
+    if (!partOfSpeech) {
+      const inlinePos = s.match(/\s*\(([^()]{1,28})\)\s*$/);
+      if (inlinePos) {
+        const maybePos = normalizePartOfSpeechStrict(inlinePos[1]);
+        if (maybePos) {
+          partOfSpeech = maybePos;
+          s = normalizeSpaces(s.slice(0, inlinePos.index));
+        }
+      }
+    }
+    return s;
+  };
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const rawPart = parts[i];
+    if (!rawPart || isPlaceholderToken(rawPart)) continue;
+
+    // 1. Чиста IPA-колонка ("/əˈbɒlɪʃ/", "[əˈbɒlɪʃ]", "IPA /əˈbɒlɪʃ/", "[IPA: /.../]")
+    if (!ipa) {
+      const ipaCand = extractIpaCandidate(rawPart);
+      if (ipaCand) {
+        // Переконуємось, що це справді IPA-колонка, а не англійське слово типу "survey / poll"
+        const strippedPrefix = rawPart.replace(/^\[+|\]+$/g, '').trim();
+        const isPureIpa =
+          /^(?:ipa|транскрипція|pronunciation)\b/i.test(strippedPrefix) ||
+          /^\/.+\/$/.test(strippedPrefix) ||
+          /^\[.+\]$/.test(rawPart) ||
+          /[ɑɒæɛɜɪɔʊʌəʃʒθðŋˈˌːɹɾɫʔ]/.test(strippedPrefix);
+        if (isPureIpa) {
+          ipa = ipaCand;
+          continue;
+        }
+      }
+    }
+
+    // 2. Чиста колонка частини мови ("verb", "noun / verb", "phrasal verb", "дієслово", "(adj.)")
+    if (!partOfSpeech && (enTerm || ukTrans)) {
+      const maybePos = normalizePartOfSpeechStrict(rawPart);
+      if (maybePos) {
+        partOfSpeech = maybePos;
+        continue;
+      }
+    }
+
+    // 3. Змішана колонка "english (український переклад)" або "український (english)"
+    const cleanedInline = stripInlineIpaAndPos(rawPart);
+    const mixedEnUkParen = cleanedInline.match(
+      /^([A-Za-z][^()]*?)\s*\(([А-ЯІЇЄҐа-яіїєґ][^)]+)\)\s*$/
+    );
+    if (mixedEnUkParen && !enTerm) {
+      const cEn = cleanAndValidateCandidateTerm(mixedEnUkParen[1]);
+      const cUk = validateUkrainianTranslation(mixedEnUkParen[2]);
+      if (!cEn.rejectedReason) {
+        enTerm = cEn.term;
+        if (!ukTrans && !cUk.issue) ukTrans = cUk.uk;
+        continue;
+      }
+    }
+
+    const mixedUkEnParen = cleanedInline.match(
+      /^([А-ЯІЇЄҐа-яіїєґ][^()]*?)\s*\(([A-Za-z][^)]+)\)\s*$/
+    );
+    if (mixedUkEnParen && !enTerm) {
+      const cEn = cleanAndValidateCandidateTerm(mixedUkEnParen[2]);
+      const cUk = validateUkrainianTranslation(mixedUkEnParen[1]);
+      if (!cEn.rejectedReason) {
+        enTerm = cEn.term;
+        if (!ukTrans && !cUk.issue) ukTrans = cUk.uk;
+        continue;
+      }
+    }
+
+    // 4. Змішана колонка без розділювача: "english phrase український переклад"
+    if (!enTerm && hasLatinChars(cleanedInline) && hasCyrillicChars(cleanedInline)) {
+      const latThenCyr = cleanedInline.match(
+        /^([A-Za-z][A-Za-z\s'’/(),.-]{0,80}?)\s+([А-ЯІЇЄҐа-яіїєґ].+)$/
+      );
+      if (latThenCyr) {
+        const cEn = cleanAndValidateCandidateTerm(stripInlineIpaAndPos(latThenCyr[1]));
+        const cUk = validateUkrainianTranslation(latThenCyr[2]);
+        if (!cEn.rejectedReason && !cUk.issue) {
+          enTerm = cEn.term;
+          ukTrans = cUk.uk;
+          continue;
+        }
+      }
+      const cyrThenLat = cleanedInline.match(
+        /^([А-ЯІЇЄҐа-яіїєґ][А-ЯІЇЄҐа-яіїєґ\s'’/(),.-]{0,80}?)\s+([A-Za-z].+)$/
+      );
+      if (cyrThenLat) {
+        const cUk = validateUkrainianTranslation(cyrThenLat[1]);
+        const cEn = cleanAndValidateCandidateTerm(stripInlineIpaAndPos(cyrThenLat[2]));
+        if (!cEn.rejectedReason && !cUk.issue) {
+          enTerm = cEn.term;
+          ukTrans = cUk.uk;
+          continue;
+        }
+      }
+    }
+
+    // 5. Англійська колонка
+    if (!enTerm && hasLatinChars(cleanedInline) && !hasCyrillicChars(cleanedInline)) {
+      const cEn = cleanAndValidateCandidateTerm(cleanedInline);
+      if (!cEn.rejectedReason) {
+        enTerm = cEn.term;
+        continue;
+      }
+    }
+
+    // 6. Українська колонка (дозволяємо також вкраплення латиниці, якщо домінує кирилиця, напр. "PR-кампанія")
+    if (!ukTrans && hasCyrillicChars(cleanedInline)) {
+      const cUk = validateUkrainianTranslation(cleanedInline);
+      if (!cUk.issue) {
+        ukTrans = cUk.uk;
+        continue;
+      }
+    }
+
+    // 7. Якщо вже є і EN і UK — це або POS, або приклад англійською, або пояснення вживання
+    const latePos = !partOfSpeech ? normalizePartOfSpeechStrict(cleanedInline) : '';
+    if (latePos) {
+      partOfSpeech = latePos;
+      continue;
+    }
+
+    extraParts.push(cleanedInline);
+  }
+
+  for (const extra of extraParts) {
+    if (!exampleEn && hasLatinChars(extra) && !hasCyrillicChars(extra) && extra.split(/\s+/).length >= 4) {
+      exampleEn = extra.replace(/^["'«“”]+|["'»“”]+$/g, '').trim();
+    } else if (!isPlaceholderToken(extra)) {
+      usage = usage ? `${usage}; ${extra}` : extra;
     }
   }
 
-  for (let i = 2; i < parts.length; i += 1) {
-    const part = parts[i];
-    const possibleIpaPart = normalizeSpaces(part.replace(/^(?:IPA|Транскрипція)\s*:\s*/i, ''));
-    const looksLikeIpa =
-      /^\[.*\]$/.test(possibleIpaPart) ||
-      /^\/.*\/$/.test(possibleIpaPart) ||
-      (!/[а-яіїєґА-ЯІЇЄҐ]/.test(possibleIpaPart) &&
-        /[ɑɒæɛɜɪɔʊʌəʃʒθðŋˈˌː]/.test(possibleIpaPart) &&
-        possibleIpaPart.split(/\s+/).length <= 8);
-
-    if (/^(Синоніми|Synonyms)\s*:/i.test(part)) {
-      synonyms = [...synonyms, ...parseListField(part)];
-    } else if (/^(Антоніми|Antonyms)\s*:/i.test(part)) {
-      antonyms = [...antonyms, ...parseListField(part)];
-    } else if (/^(Вживання|Usage)\s*:/i.test(part)) {
-      const u = normalizeSpaces(part.replace(/^(Вживання|Usage)\s*:\s*/i, ''));
-      if (u) usage = usage ? `${usage}; ${u}` : u;
-    } else if (!ipa && looksLikeIpa) {
-      const candidateIpa = normalizeIpa(possibleIpaPart);
-      if (isValidIpaFormat(candidateIpa)) {
-        ipa = candidateIpa;
-      } else {
-        formatIssues.push(`некоректна IPA транскрипція (${part})`);
-      }
-    } else if (!partOfSpeech) {
-      const normalizedPos = normalizePartOfSpeechStrict(part);
-      if (normalizedPos) {
-        partOfSpeech = normalizedPos;
-      } else {
-        usage = usage ? `${usage}; ${part}` : part;
-      }
-    } else {
-      usage = usage ? `${usage}; ${part}` : part;
+  // Перевірка, чи це не довге речення-коментар (напр., український абзац без слова)
+  if (!enTerm && ukTrans) {
+    if (ukTrans.split(/\s+/).length > 8 || ukTrans.length > 85 || /[.?!]$/.test(ukTrans)) {
+      return { kind: 'ignored' };
     }
   }
 
-  if (!ipa) {
-    formatIssues.push('бракує коректної IPA транскрипції (/.../)');
-  }
-  if (!partOfSpeech) {
-    formatIssues.push('бракує коректної частини мови (noun, verb, adjective, phrase, idiom тощо)');
+  if (!enTerm && !ukTrans) {
+    return {
+      kind: 'rejected',
+      rejected: {
+        raw,
+        termCandidate: stripped.slice(0, 60),
+        reasons: ['не знайдено англійського або українського слова'],
+        suggestedTemplate: buildSuggestedLineTemplate('', '', '', ''),
+      },
+    };
   }
 
   return {
     kind: 'ok',
     entry: {
-      term: termValidation.term,
-      translation: ukValidation.uk,
+      term: enTerm,
+      translation: ukTrans,
       ipa,
       partOfSpeech,
       synonyms: Array.from(new Set(synonyms)),
       antonyms: Array.from(new Set(antonyms)),
       usage,
-      formatIssues,
+      ...(exampleEn ? { exampleEn } : {}),
+      formatIssues: [],
       rawLine: raw,
     },
   };
 }
 
 /**
- * Парсить один рядок у форматі:
- * [вираз] — [переклад] — [транскрипція IPA] — [частина мови] — Синоніми: [...] — Антоніми: [...] — Вживання: [...]
+ * Збирає багаторядкові картки з мітками типу:
+ *   Слово: abolish
+ *   Переклад: скасувати
+ *   IPA: /əˈbɒlɪʃ/
+ *   Частина мови: verb
+ *   Синоніми: cancel, repeal
+ *   Вживання: про закони
+ */
+function collapseLabeledCardBlocks(lines: string[]): string[] {
+  const keyRe =
+    /^(?:[-*•]\s*|\d+[.)]\s*)?(?:\*\*)?(Слово|Вираз|Фраза|Word|Term|Phrase|English|Переклад|Translation|Ukrainian|IPA|Транскрипція(?:\s+IPA)?|Частина\s+мови|Part\s+of\s+speech|POS|Синоніми|Син\.?|Synonyms|Антоніми|Ант\.?|Antonyms|Вживання|Usage|Контекст|Приклад(?:и)?|Example(?:s)?)(?:\*\*)?\s*:\s*(.+)$/i;
+
+  const isStartKey = (k: string) =>
+    /^(?:слово|вираз|фраза|word|term|phrase|english)$/i.test(k.trim());
+
+  const isMetaKey = (k: string) =>
+    /^(?:переклад|translation|ukrainian|ipa|транскрипція(?:\s+ipa)?|частина\s+мови|part\s+of\s+speech|pos|синоніми|син\.?|synonyms|антоніми|ант\.?|antonyms|вживання|usage|контекст|приклад(?:и)?|example(?:s)?)$/i.test(
+      k.trim()
+    );
+
+  // Перевіряємо, чи в тексті взагалі є багаторядкові картки
+  let metaLineCount = 0;
+  for (const l of lines) {
+    const m = l.trim().match(keyRe);
+    if (m && isMetaKey(m[1])) metaLineCount += 1;
+  }
+  if (metaLineCount === 0) return lines;
+
+  const out: string[] = [];
+  let buffer: string[] = [];
+
+  const flush = () => {
+    if (buffer.length > 0) {
+      out.push(buffer.join(' — '));
+      buffer = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    const m = trimmed.match(keyRe);
+    if (m) {
+      const label = m[1].trim();
+      const val = m[2].replace(/^\*\*|\*\*$/g, '').trim();
+      if (isStartKey(label)) {
+        flush();
+        buffer.push(val);
+        continue;
+      }
+      if (isMetaKey(label) && buffer.length > 0) {
+        if (/^(?:переклад|translation|ukrainian)$/i.test(label)) {
+          buffer.push(val);
+        } else {
+          buffer.push(`${label}: ${val}`);
+        }
+        continue;
+      }
+    }
+
+    flush();
+    buffer.push(trimmed);
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Парсить один рядок у довільному форматі (включно з повним форматом застосунку).
  */
 export function parseFormattedWordLine(line: string): ParsedWordEntry | null {
   const res = parseFormattedWordLineDetailed(line);
@@ -278,63 +673,88 @@ export function parseWordBatchWithDiagnostics(rawInput: string): BatchParseResul
   const trimmed = rawInput.trim();
   if (!trimmed) return { entries: [], rejected: [], ignoredCount: 0 };
 
+  // Прибираємо зовнішні ```json ... ``` або ``` ... ``` обгортки
+  const unfenced = trimmed
+    .replace(/^```(?:json|csv|txt|md|markdown)?\s*\r?\n?/i, '')
+    .replace(/\r?\n?```\s*$/i, '')
+    .trim();
+
   // 1) Спроба розпарсити як JSON масив або об'єкт
-  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+  if (unfenced.startsWith('[') || unfenced.startsWith('{')) {
     try {
-      const json = JSON.parse(trimmed) as unknown;
-      const list = Array.isArray(json) ? json : [json];
+      const json = JSON.parse(unfenced) as unknown;
+      const list = Array.isArray(json)
+        ? json
+        : json && typeof json === 'object' && Array.isArray((json as Record<string, unknown>).words)
+          ? ((json as Record<string, unknown>).words as unknown[])
+          : [json];
       const entries: ParsedWordEntry[] = [];
       const rejected: RejectedImportEntry[] = [];
       let ignoredCount = 0;
 
       for (const item of list) {
+        if (typeof item === 'string') {
+          const r = parseFormattedWordLineDetailed(item);
+          if (r.kind === 'ok' && r.entry) entries.push(r.entry);
+          else if (r.kind === 'rejected' && r.rejected) rejected.push(r.rejected);
+          else ignoredCount += 1;
+          continue;
+        }
         if (!item || typeof item !== 'object') {
           ignoredCount += 1;
           continue;
         }
         const obj = item as Record<string, unknown>;
-        const rawTerm = String(obj.term ?? obj.en ?? '');
-        const rawUk = String(obj.translation ?? obj.uk ?? '');
-        const rawIpa = normalizeIpa(String(obj.ipa ?? ''));
-        const rawPos = String(obj.part_of_speech ?? obj.partOfSpeech ?? '');
+        const rawTerm = String(obj.term ?? obj.en ?? obj.word ?? obj.english ?? obj.phrase ?? '');
+        const rawUk = String(obj.translation ?? obj.uk ?? obj.ua ?? obj.ukrainian ?? obj.meaning ?? '');
+        const rawIpa = normalizeIpa(String(obj.ipa ?? obj.transcription ?? obj.phonetic ?? ''));
+        const rawPos = String(obj.part_of_speech ?? obj.partOfSpeech ?? obj.pos ?? '');
 
-        const termCheck = cleanAndValidateCandidateTerm(rawTerm);
-        const ukCheck = validateUkrainianTranslation(rawUk);
-        const normPos = normalizePartOfSpeechStrict(rawPos);
+        const termCheck = rawTerm.trim() ? cleanAndValidateCandidateTerm(rawTerm) : { term: '' };
+        const ukCheck = rawUk.trim() ? validateUkrainianTranslation(rawUk) : { uk: '' };
+        const cleanEn = termCheck.rejectedReason ? '' : termCheck.term;
+        const cleanUk = ukCheck.issue ? '' : ukCheck.uk;
+        const normPos =
+          normalizePartOfSpeechStrict(rawPos) ||
+          normalizeSpaces(unwrapTemplateBrackets(rawPos));
 
-        if (termCheck.rejectedReason) {
+        if (!cleanEn && !cleanUk) {
           rejected.push({
-            raw: `${rawTerm} — ${rawUk}`.trim(),
-            termCandidate: termCheck.term || rawTerm,
-            reasons: [termCheck.rejectedReason],
-            suggestedTemplate: buildSuggestedLineTemplate('', ukCheck.uk, rawIpa, normPos),
+            raw: `${rawTerm} — ${rawUk}`.trim() || JSON.stringify(obj).slice(0, 80),
+            termCandidate: rawTerm || rawUk,
+            reasons: [termCheck.rejectedReason || ukCheck.issue || 'порожній запис'],
+            suggestedTemplate: STANDARD_WORD_FORMAT,
           });
           continue;
         }
 
-        const formatIssues: string[] = [];
-        if (ukCheck.issue) formatIssues.push(ukCheck.issue);
-        if (!isValidIpaFormat(rawIpa)) formatIssues.push('бракує коректної IPA транскрипції (/.../)');
-        if (!normPos) formatIssues.push('бракує коректної частини мови');
+        const toStrList = (v: unknown): string[] => {
+          if (Array.isArray(v)) {
+            return v
+              .map((s) =>
+                typeof s === 'object' && s !== null && 'synonymEn' in s
+                  ? normalizeSpaces(String((s as { synonymEn?: string }).synonymEn || ''))
+                  : normalizeSpaces(String(s))
+              )
+              .filter((s) => Boolean(s) && !hasDigits(s) && !isPlaceholderToken(s));
+          }
+          if (typeof v === 'string') return parseListField(v);
+          return [];
+        };
 
         entries.push({
-          term: termCheck.term,
-          translation: ukCheck.uk,
+          term: cleanEn,
+          translation: cleanUk,
           ipa: isValidIpaFormat(rawIpa) ? rawIpa : '',
           partOfSpeech: normPos,
-          synonyms: Array.isArray(obj.synonyms)
-            ? obj.synonyms
-                .map((s) => normalizeSpaces(String(s)))
-                .filter((s) => Boolean(s) && !hasDigits(s))
-            : [],
-          antonyms: Array.isArray(obj.antonyms)
-            ? obj.antonyms
-                .map((s) => normalizeSpaces(String(s)))
-                .filter((s) => Boolean(s) && !hasDigits(s))
-            : [],
-          usage: normalizeSpaces(String(obj.usage ?? obj.usageUk ?? '')),
-          formatIssues,
-          rawLine: `${rawTerm} — ${rawUk}`,
+          synonyms: toStrList(obj.synonyms),
+          antonyms: toStrList(obj.antonyms ?? obj.antonymsJson),
+          usage: normalizeSpaces(
+            unwrapTemplateBrackets(String(obj.usage ?? obj.usageUk ?? obj.context ?? obj.note ?? ''))
+          ),
+          exampleEn: normalizeSpaces(String(obj.example ?? obj.exampleEn ?? '')) || undefined,
+          formatIssues: [],
+          rawLine: `${rawTerm}${rawUk ? ` — ${rawUk}` : ''}`,
         });
       }
 
@@ -346,8 +766,9 @@ export function parseWordBatchWithDiagnostics(rawInput: string): BatchParseResul
     }
   }
 
-  // 2) Рядковий формат
-  const lines = trimmed.split(/\r?\n/);
+  // 2) Рядковий або багаторядковий формат
+  const rawLines = trimmed.split(/\r?\n/);
+  const lines = collapseLabeledCardBlocks(rawLines);
   const entries: ParsedWordEntry[] = [];
   const rejected: RejectedImportEntry[] = [];
   let ignoredCount = 0;
@@ -404,6 +825,10 @@ export function findDuplicateByTermAndPos(
 export function mergeMissingFieldsIntoWord(existing: WordItem, entry: ParsedWordEntry): boolean {
   let changed = false;
 
+  if (!existing.en?.trim() && entry.term) {
+    existing.en = entry.term;
+    changed = true;
+  }
   if (!existing.uk?.trim() && entry.translation) {
     existing.uk = entry.translation;
     changed = true;
@@ -419,6 +844,15 @@ export function mergeMissingFieldsIntoWord(existing: WordItem, entry: ParsedWord
   if (!existing.usageUk?.trim() && entry.usage) {
     existing.usageUk = entry.usage;
     changed = true;
+  }
+  if (entry.exampleEn?.trim()) {
+    const currentEx = existing.examplesJson || [];
+    const seen = new Set(currentEx.map((e) => normalizeSpaces(e.en).toLowerCase()));
+    const cleanEx = normalizeSpaces(entry.exampleEn);
+    if (!seen.has(cleanEx.toLowerCase())) {
+      existing.examplesJson = [...currentEx, { en: cleanEx, uk: existing.uk || entry.translation || '' }].slice(0, 3);
+      changed = true;
+    }
   }
 
   if (entry.synonyms.length > 0) {
@@ -465,6 +899,7 @@ export function buildWordItemFromParsedEntry(
 ): WordItem {
   const now = new Date().toISOString();
   const cleanPos = normalizePartOfSpeechStrict(entry.partOfSpeech) || entry.partOfSpeech;
+  const hasBothSides = Boolean(entry.term?.trim() && entry.translation?.trim());
   return {
     id: nextId,
     en: entry.term,
@@ -475,7 +910,9 @@ export function buildWordItemFromParsedEntry(
     audioUrl: null,
     partOfSpeech: cleanPos || null,
     usageUk: entry.usage || null,
-    examplesJson: [],
+    examplesJson: entry.exampleEn
+      ? [{ en: entry.exampleEn, uk: entry.translation || '' }]
+      : [],
     collocationsJson: [],
     antonymsJson: entry.antonyms,
     similarMistakesJson: [],
@@ -485,7 +922,7 @@ export function buildWordItemFromParsedEntry(
     spokenUsage: 'часто',
     isAiEstimated: false,
     isIpaAiGenerated: false,
-    needsReview: false,
+    needsReview: !hasBothSides || !entry.ipa,
     register: 'нейтральне',
     dataSource: source,
     status: 'нове',

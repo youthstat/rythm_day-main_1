@@ -56,8 +56,8 @@ export const QuickAddContextModal: React.FC<QuickAddContextModalProps> = ({
     setSaving(true);
     try {
       if (kind === 'word') {
-        if (!en.trim() || !uk.trim()) {
-          throw new Error('Введи слово/вираз і переклад.');
+        if (!en.trim() && !uk.trim()) {
+          throw new Error('Введи англійське або українське слово (інше підбереться автоматично).');
         }
         await apiFetch('/api/words', {
           method: 'POST',
@@ -190,16 +190,19 @@ export const QuickAddContextModal: React.FC<QuickAddContextModalProps> = ({
             <input
               value={en}
               onChange={(e) => setEn(e.target.value)}
-              placeholder="Англійське слово або вираз *"
+              placeholder="Англійське слово або вираз (можна тільки це)"
               autoFocus
               className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
             />
             <input
               value={uk}
               onChange={(e) => setUk(e.target.value)}
-              placeholder="Переклад українською *"
+              placeholder="Переклад українською (або тільки це)"
               className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm text-slate-100 placeholder:text-slate-500"
             />
+            <p className="text-[11px] text-slate-400">
+              Якщо заповнити лише одне поле — переклад і транскрипція підтягнуться автоматично. Якщо не знайдуться, слово збережеться як є.
+            </p>
             <input
               value={partOfSpeech}
               onChange={(e) => setPartOfSpeech(e.target.value)}

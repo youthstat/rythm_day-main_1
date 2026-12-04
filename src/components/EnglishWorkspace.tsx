@@ -15,7 +15,10 @@ import {
   type PracticeCategoryFilter,
   type PracticePoolFilter,
 } from '../lib/wordPracticeHelpers.ts';
-import type { RejectedImportEntry } from '../lib/wordMatcherFormula.ts';
+import {
+  STANDARD_WORD_FORMAT,
+  type RejectedImportEntry,
+} from '../lib/wordMatcherFormula.ts';
 import type {
   DailyEnglishPack,
   DashboardResponse,
@@ -677,7 +680,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   };
 
   const handleSaveQuickEdit = async () => {
-    if (!quickEditWord || !qEn.trim() || !qUk.trim()) return;
+    if (!quickEditWord || (!qEn.trim() && !qUk.trim())) return;
     setQSaving(true);
     try {
       await apiFetch(`/api/words/${quickEditWord.id}`, {
@@ -948,12 +951,16 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     );
   }, [currentDrillWord, userWords, practiceWords]);
 
-  const totalMatchRounds = Math.max(1, Math.ceil(practiceWords.length / MATCH_PAGE_SIZE));
+  const matchableWords = useMemo(
+    () => practiceWords.filter((w) => Boolean(w.en?.trim()) && Boolean(w.uk?.trim())),
+    [practiceWords]
+  );
+  const totalMatchRounds = Math.max(1, Math.ceil(matchableWords.length / MATCH_PAGE_SIZE));
   const safeMatchRound = matchRound % totalMatchRounds;
   const matchBatch = useMemo(() => {
     const start = safeMatchRound * MATCH_PAGE_SIZE;
-    return practiceWords.slice(start, start + MATCH_PAGE_SIZE);
-  }, [practiceWords, safeMatchRound]);
+    return matchableWords.slice(start, start + MATCH_PAGE_SIZE);
+  }, [matchableWords, safeMatchRound]);
 
   const shuffledUkBatch = useMemo(
     () => [...matchBatch].sort((a, b) => a.uk.localeCompare(b.uk)),
@@ -1190,8 +1197,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     }
   };
 
-  const DEFAULT_TUTOR_WORD_FORMAT =
-    '[вираз/слово] — [переклад українською] — [IPA /.../] — [частина мови] — Синоніми: [syn1, syn2] — Антоніми: [ant1, ant2] — Вживання: [коротке пояснення]';
+  const DEFAULT_TUTOR_WORD_FORMAT = STANDARD_WORD_FORMAT;
 
   const buildPendingPromptText = (
     pending: TutorFeedbackPendingWord[],
@@ -1200,9 +1206,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
     const format = formatTemplate || DEFAULT_TUTOR_WORD_FORMAT;
     const lines = pending.map((pw, i) => {
       const missingStr = pw.missingFields.join(', ');
-      return `${i + 1}. ${pw.en}${pw.uk ? ` (${pw.uk})` : ''} — бракує: ${missingStr}`;
+      return `${i + 1}. ${pw.en}${pw.uk ? ` (${pw.uk})` : ''}${missingStr ? ` — бракує: ${missingStr}` : ''}`;
     });
-    return `Поверни додаткову інформацію для цих слів у точному форматі списку:\n${format}\n\nСписок слів:\n${lines.join('\n')}`;
+    return `Доповни інформацію для цих слів (можна в будь-якому простому списку, рекомендований приклад):\n${format}\n\nСписок слів:\n${lines.join('\n')}`;
   };
 
   const handleCopyPendingPrompt = async (
@@ -1218,16 +1224,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
         setCopiedPromptId((prev) => (prev === feedbackId ? null : prev));
       }, 2500);
     } catch {
-      // Fallback: fill the inline textarea with a pre-filled template so user can copy/edit manually
       setCompleteInputByFeedbackId((prev) => ({
         ...prev,
         [feedbackId]:
           prev[feedbackId] ||
           pending
-            .map(
-              (pw) =>
-                `${pw.en} — ${pw.uk || '[переклад українською]'} — ${pw.ipa || '/.../'} — ${pw.partOfSpeech || '[частина мови]'} — Синоніми: [] — Антоніми: [] — Вживання: [коротке пояснення]`
-            )
+            .map((pw) => {
+              const parts = [pw.en, pw.uk || '', pw.ipa || '', pw.partOfSpeech || ''].filter(Boolean);
+              return parts.join(' — ');
+            })
             .join('\n'),
       }));
     }
@@ -1257,46 +1262,69 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       setCompleteRejectedByFeedbackId((prev) => ({ ...prev, [feedbackId]: rejList }));
       const msgParts = [
         `Додано/оновлено: ${addedCnt}`,
-        eqCnt > 0 ? `Відповідників: ${eqCnt}` : '',
-        rejList.length > 0 ? `Відхилено (формат або цифри): ${rejList.length}` : '',
-        remCnt > 0 ? `Ще очікують уточнення: ${remCnt}` : '',
+        eqCnt > 0 ? `Схожих об’єднано: ${eqCnt}` : '',
+        rejList.length > 0 ? `Пропущено: ${rejList.length}` : '',
+        remCnt > 0 ? `Ще очікують: ${remCnt}` : '',
       ].filter(Boolean);
       setCompleteFeedbackMsg((prev) => ({
         ...prev,
         [feedbackId]: msgParts.join(' · '),
       }));
-      if (addedCnt > 0 && rejList.length === 0) {
+      if (rejList.length === 0) {
         setCompleteInputByFeedbackId((prev) => ({ ...prev, [feedbackId]: '' }));
-        if (remCnt === 0) {
-          setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
-        } else if (latestPendingResult?.feedbackId === feedbackId) {
-          setLatestPendingResult({
-            feedbackId,
-            pendingWords: res.remainingPending || [],
-            requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
-          });
-        }
-      } else {
-        if ((addedCnt > 0 || eqCnt > 0) && rejList.length > 0) {
-          setCompleteInputByFeedbackId((prev) => ({
-            ...prev,
-            [feedbackId]: rejList.map((r) => r.suggestedTemplate).join('\n'),
-          }));
-        }
-        if (latestPendingResult?.feedbackId === feedbackId) {
-          setLatestPendingResult({
-            feedbackId,
-            pendingWords: res.remainingPending || [],
-            requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
-          });
-        }
+      }
+      if (remCnt === 0) {
+        setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
+      } else if (latestPendingResult?.feedbackId === feedbackId) {
+        setLatestPendingResult({
+          feedbackId,
+          pendingWords: res.remainingPending || [],
+          requiredFormat: res.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT,
+        });
       }
       await loadWorkspaceData();
       onRefresh();
     } catch (err: unknown) {
       setCompleteFeedbackMsg((prev) => ({
         ...prev,
-        [feedbackId]: err instanceof Error ? err.message : 'Помилка перевірки списку.',
+        [feedbackId]: err instanceof Error ? err.message : 'Помилка додавання списку.',
+      }));
+    } finally {
+      setCompletingFeedbackId(null);
+    }
+  };
+
+  const handleSavePendingAsIs = async (feedbackId: number) => {
+    setCompletingFeedbackId(feedbackId);
+    setCompleteFeedbackMsg((prev) => ({ ...prev, [feedbackId]: '' }));
+    setCompleteRejectedByFeedbackId((prev) => ({ ...prev, [feedbackId]: [] }));
+    try {
+      const res = await apiFetch<{
+        addedWords?: Array<{ en: string }>;
+        remainingPending?: TutorFeedbackPendingWord[];
+        matchedEquivalents?: Array<{ input: string; matched: string; matchType: string }>;
+      }>(`/api/tutor-feedback/${feedbackId}/complete-words`, {
+        method: 'POST',
+        body: JSON.stringify({ savePendingAsIs: true }),
+      });
+      const addedCnt = res.addedWords?.length ?? 0;
+      const eqCnt = res.matchedEquivalents?.length ?? 0;
+      setCompleteFeedbackMsg((prev) => ({
+        ...prev,
+        [feedbackId]: [
+          `Збережено як є: ${addedCnt}`,
+          eqCnt > 0 ? `Схожих об’єднано: ${eqCnt}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }));
+      setLatestPendingResult((prev) => (prev?.feedbackId === feedbackId ? null : prev));
+      await loadWorkspaceData();
+      onRefresh();
+    } catch (err: unknown) {
+      setCompleteFeedbackMsg((prev) => ({
+        ...prev,
+        [feedbackId]: err instanceof Error ? err.message : 'Помилка збереження.',
       }));
     } finally {
       setCompletingFeedbackId(null);
@@ -1947,20 +1975,22 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               </button>
                             )
                           )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              speakEnglishWord(
-                                currentFlipCard.word.en,
-                                dashboard.user.accent,
-                                currentFlipCard.word.audioUrl
-                              )
-                            }
-                            className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
-                          >
-                            <Volume2 className="h-3.5 w-3.5" />
-                            Speak
-                          </button>
+                          {currentFlipCard.word.en && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakEnglishWord(
+                                  currentFlipCard.word.en,
+                                  dashboard.user.accent,
+                                  currentFlipCard.word.audioUrl
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-slate-300 hover:text-emerald-400"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" />
+                              Speak
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1985,7 +2015,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               Front · Tap to flip
                             </p>
                             <h3 className="text-xl sm:text-2xl font-bold text-slate-50 leading-snug break-words">
-                              {currentFlipCard.word.en}
+                              {currentFlipCard.word.en || currentFlipCard.word.uk}
                             </h3>
                             {currentFlipCard.word.ipa && (
                               <p className="mt-2 font-mono-script text-sm text-emerald-400">
@@ -2008,12 +2038,15 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                             <div className="space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[11px] text-slate-400">
-                                  {currentFlipCard.word.en} {currentFlipCard.word.ipa || ''}
+                                  {currentFlipCard.word.en || currentFlipCard.word.uk}{' '}
+                                  {currentFlipCard.word.ipa || ''}
                                 </span>
                                 <span className="text-[11px] text-emerald-400 font-medium">Back</span>
                               </div>
                               <h3 className="text-lg sm:text-xl font-bold text-slate-50">
-                                {currentFlipCard.word.uk}
+                                {currentFlipCard.word.en
+                                  ? currentFlipCard.word.uk || 'Без перекладу'
+                                  : 'Без англійського відповідника'}
                               </h3>
                               {currentFlipCard.word.usageUk && (
                                 <p className="text-[11px] text-slate-300">
@@ -3608,10 +3641,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-bold text-amber-200">
-                      Слова, для яких потрібна додаткова інформація ({latestPendingResult.pendingWords.length})
+                      Слова без перекладу ({latestPendingResult.pendingWords.length})
                     </p>
                     <p className="text-[11px] text-amber-100/85 mt-0.5">
-                      Вони поки не додані в базу даних. Поверни список у такому форматі:
+                      Можна повернути список у будь-якому зручному форматі (схожі слова підтягнуться автоматично) або зберегти як є.
                     </p>
                   </div>
                   <button
@@ -3626,7 +3659,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     className="min-h-[30px] inline-flex items-center gap-1 rounded-lg border border-amber-600/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
                   >
                     <Copy className="h-3 w-3" />
-                    {copiedPromptId === latestPendingResult.feedbackId ? 'Скопійовано!' : 'Копіювати список + формат'}
+                    {copiedPromptId === latestPendingResult.feedbackId ? 'Скопійовано!' : 'Копіювати список'}
                   </button>
                 </div>
 
@@ -3635,20 +3668,66 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                     <li key={`${pw.en}-${idx}`} className="rounded-lg bg-slate-950/70 px-2.5 py-1.5 border border-slate-800">
                       <span className="font-bold text-slate-100">{pw.en}</span>
                       {pw.uk ? <span className="text-slate-300"> — {pw.uk}</span> : null}
-                      <span className="block text-[11px] text-amber-300 mt-0.5">
-                        Бракує: {pw.missingFields.join(', ')}
-                      </span>
+                      {pw.missingFields.length > 0 && (
+                        <span className="block text-[11px] text-amber-300 mt-0.5">
+                          Бракує: {pw.missingFields.join(', ')}
+                        </span>
+                      )}
                     </li>
                   ))}
                 </ul>
 
                 <div className="rounded-lg bg-slate-950 p-2.5 border border-slate-800">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                    Формат списку для повернення:
+                    Приклад формату (необов’язково, підійде будь-який):
                   </p>
                   <code className="block text-[11px] text-emerald-300 break-words leading-relaxed">
-                    {latestPendingResult.requiredFormat}
+                    {latestPendingResult.requiredFormat || DEFAULT_TUTOR_WORD_FORMAT}
                   </code>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <textarea
+                    rows={3}
+                    value={completeInputByFeedbackId[latestPendingResult.feedbackId] || ''}
+                    onChange={(e) =>
+                      setCompleteInputByFeedbackId((prev) => ({
+                        ...prev,
+                        [latestPendingResult.feedbackId]: e.target.value,
+                      }))
+                    }
+                    placeholder="Встав доповнений список у будь-якому форматі (наприклад: слово — переклад)..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 font-mono-script text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                  {completeFeedbackMsg[latestPendingResult.feedbackId] && (
+                    <p className="text-[11px] font-semibold text-emerald-300">
+                      {completeFeedbackMsg[latestPendingResult.feedbackId]}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        completingFeedbackId === latestPendingResult.feedbackId ||
+                        !(completeInputByFeedbackId[latestPendingResult.feedbackId] || '').trim()
+                      }
+                      onClick={() => void handleCompletePendingWords(latestPendingResult.feedbackId)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {completingFeedbackId === latestPendingResult.feedbackId
+                        ? 'Додавання...'
+                        : 'Додати в базу'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={completingFeedbackId === latestPendingResult.feedbackId}
+                      onClick={() => void handleSavePendingAsIs(latestPendingResult.feedbackId)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-700/80 bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/60 disabled:opacity-50"
+                    >
+                      Зберегти як є
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -3842,10 +3921,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <p className="font-bold text-amber-200">
-                                Очікують додаткової інформації ({fb.pendingWordsJson.length})
+                                Очікують перекладу ({fb.pendingWordsJson.length})
                               </p>
                               <p className="text-[11px] text-amber-100/80 mt-0.5">
-                                Ці слова збережені у фідбеку, але НЕ додані до словника без повних даних.
+                                Можна вставити у будь-якому зручному форматі (схожі слова підтягнуться автоматично) або зберегти як є.
                               </p>
                             </div>
                             <button
@@ -3854,13 +3933,13 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                                 void handleCopyPendingPrompt(
                                   fb.id,
                                   fb.pendingWordsJson || [],
-                                  fb.requiredFormatTemplate
+                                  DEFAULT_TUTOR_WORD_FORMAT
                                 )
                               }
                               className="min-h-[30px] inline-flex items-center gap-1 rounded-lg border border-amber-700/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
                             >
                               <Copy className="h-3 w-3" />
-                              {copiedPromptId === fb.id ? 'Скопійовано!' : 'Копіювати список + формат'}
+                              {copiedPromptId === fb.id ? 'Скопійовано!' : 'Копіювати список'}
                             </button>
                           </div>
 
@@ -3872,19 +3951,21 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               >
                                 <span className="font-semibold text-slate-100">{pw.en}</span>
                                 {pw.uk ? <span className="text-slate-300"> — {pw.uk}</span> : null}
-                                <span className="block text-[11px] text-amber-300 mt-0.5">
-                                  Потрібно: {pw.missingFields.join(', ')}
-                                </span>
+                                {pw.missingFields.length > 0 && (
+                                  <span className="block text-[11px] text-amber-300 mt-0.5">
+                                    Бракує: {pw.missingFields.join(', ')}
+                                  </span>
+                                )}
                               </li>
                             ))}
                           </ul>
 
                           <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
                             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                              Формат повернення списку:
+                              Приклад формату (необов’язково, підійде будь-який):
                             </p>
                             <code className="block text-[11px] text-emerald-300 break-words leading-relaxed">
-                              {fb.requiredFormatTemplate || DEFAULT_TUTOR_WORD_FORMAT}
+                              {DEFAULT_TUTOR_WORD_FORMAT}
                             </code>
                           </div>
 
@@ -3926,7 +4007,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                                   [fb.id]: e.target.value,
                                 }))
                               }
-                              placeholder="Встав доповнений список у вказаному форматі, щоб додати ці слова в базу..."
+                              placeholder="Встав список у будь-якому форматі (— / - / : / | / таблиця / JSON / просто слова)..."
                               className="w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 font-mono-script text-xs text-slate-100 placeholder:text-slate-500"
                             />
                             {completeFeedbackMsg[fb.id] && (
@@ -3938,7 +4019,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               <div className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-2.5 space-y-1.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <p className="text-[11px] font-bold text-rose-200">
-                                    Відхилені рядки (не додані до бази):
+                                    Пропущені рядки:
                                   </p>
                                   <button
                                     type="button"
@@ -3952,7 +4033,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                                     }
                                     className="rounded-md border border-rose-600/70 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-slate-800"
                                   >
-                                    Підставити шаблони
+                                    Підставити для редагування
                                   </button>
                                 </div>
                                 <ul className="space-y-1 text-[11px]">
@@ -3972,20 +4053,30 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                                 </ul>
                               </div>
                             )}
-                            <button
-                              type="button"
-                              disabled={
-                                completingFeedbackId === fb.id ||
-                                !(completeInputByFeedbackId[fb.id] || '').trim()
-                              }
-                              onClick={() => void handleCompletePendingWords(fb.id)}
-                              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                              {completingFeedbackId === fb.id
-                                ? 'Додавання...'
-                                : 'Доповнити й додати в базу'}
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={
+                                  completingFeedbackId === fb.id ||
+                                  !(completeInputByFeedbackId[fb.id] || '').trim()
+                                }
+                                onClick={() => void handleCompletePendingWords(fb.id)}
+                                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                {completingFeedbackId === fb.id
+                                  ? 'Додавання...'
+                                  : 'Доповнити й додати в базу'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={completingFeedbackId === fb.id}
+                                onClick={() => void handleSavePendingAsIs(fb.id)}
+                                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-700/80 bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/60 disabled:opacity-50"
+                              >
+                                Зберегти як є
+                              </button>
+                            </div>
                           </div>
                         </div>
                       )}

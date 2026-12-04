@@ -1655,7 +1655,148 @@ const BASE_CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
   },
 ];
 
-export const CURATED_VOCABULARY: CuratedVocabularyEntry[] = [
+function curatedCanonicalKeys(rawTerm: string): string[] {
+  const normSpelling = (t: string) =>
+    t
+      .replace(/centred/g, 'centered')
+      .replace(/centre/g, 'center')
+      .replace(/theatre/g, 'theater')
+      .replace(/metre/g, 'meter')
+      .replace(/litre/g, 'liter')
+      .replace(/fibre/g, 'fiber')
+      .replace(/behaviour/g, 'behavior')
+      .replace(/colour/g, 'color')
+      .replace(/favour/g, 'favor')
+      .replace(/honour/g, 'honor')
+      .replace(/humour/g, 'humor')
+      .replace(/labour/g, 'labor')
+      .replace(/neighbour/g, 'neighbor')
+      .replace(/rumour/g, 'rumor')
+      .replace(/travelling/g, 'traveling')
+      .replace(/travelled/g, 'traveled')
+      .replace(/cancelled/g, 'canceled')
+      .replace(/cancelling/g, 'canceling')
+      .replace(/organisation/g, 'organization')
+      .replace(/organise/g, 'organize')
+      .replace(/analyse/g, 'analyze')
+      .replace(/defence/g, 'defense')
+      .replace(/offence/g, 'offense')
+      .replace(/licence/g, 'license')
+      .replace(/practise/g, 'practice')
+      .replace(/programme/g, 'program')
+      .replace(/catalogue/g, 'catalog')
+      .replace(/dialogue/g, 'dialog')
+      .replace(/grey/g, 'gray')
+      .replace(/([a-z]{3,})is(e|ed|ing|ation)\b/g, '$1iz$2');
+
+  const base = rawTerm
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/[.?!…]+$/g, '')
+    .trim();
+  const slashParts = base.includes('/') ? [base, ...base.split('/')] : [base];
+  const keys = new Set<string>();
+
+  for (const part of slashParts) {
+    const noParen = part.replace(/\([^)]*\)/g, ' ');
+    const cleaned = normSpelling(
+      noParen
+        .replace(/^to\s+be\s+/i, '')
+        .replace(/^to\s+/i, '')
+        .replace(/^(?:a|an|the)\s+/i, '')
+        .replace(/\b(?:someone|something|somebody|sb|sth|one's|ones|my|your)\b/gi, ' ')
+        .replace(/[-–—]/g, ' ')
+        .replace(/[^a-z'\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
+    if (cleaned.length >= 3) {
+      keys.add(cleaned);
+      const noInternalArticles = cleaned
+        .split(/\s+/)
+        .filter((tok) => tok && !['a', 'an', 'the'].includes(tok))
+        .join(' ');
+      if (noInternalArticles.length >= 3) {
+        keys.add(noInternalArticles);
+      }
+      const collapsed = noInternalArticles.replace(/[\s']/g, '');
+      if (collapsed.length >= 4) {
+        keys.add(collapsed);
+      }
+    }
+  }
+  return Array.from(keys);
+}
+
+function mergeUniqueStrings(a: string[], b: string[]): string[] {
+  const seen = new Set(a.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const out = [...a];
+  for (const item of b) {
+    const clean = item.trim();
+    const k = clean.toLowerCase();
+    if (clean && !seen.has(k)) {
+      seen.add(k);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function deduplicateCuratedVocabulary(items: CuratedVocabularyEntry[]): CuratedVocabularyEntry[] {
+  const result: CuratedVocabularyEntry[] = [];
+  const keyToIndex = new Map<string, number>();
+
+  for (const raw of items) {
+    const keys = curatedCanonicalKeys(raw.term);
+    let existingIdx = -1;
+    for (const k of keys) {
+      const idx = keyToIndex.get(k);
+      if (idx !== undefined) {
+        existingIdx = idx;
+        break;
+      }
+    }
+
+    if (existingIdx !== -1) {
+      const target = result[existingIdx];
+      target.synonyms = mergeUniqueStrings(target.synonyms || [], raw.synonyms || []);
+      target.antonyms = mergeUniqueStrings(target.antonyms || [], raw.antonyms || []);
+      target.collocations = mergeUniqueStrings(target.collocations || [], raw.collocations || []);
+      if ((!target.examples || target.examples.length === 0) && raw.examples?.length) {
+        target.examples = [...raw.examples];
+      }
+      if (!target.ipa?.trim() && raw.ipa?.trim()) {
+        target.ipa = raw.ipa;
+      }
+      if (!target.usage?.trim() && raw.usage?.trim()) {
+        target.usage = raw.usage;
+      }
+      if (!target.translation?.trim() && raw.translation?.trim()) {
+        target.translation = raw.translation;
+      }
+      for (const k of keys) {
+        if (!keyToIndex.has(k)) keyToIndex.set(k, existingIdx);
+      }
+      continue;
+    }
+
+    const nextIdx = result.length;
+    result.push({
+      ...raw,
+      synonyms: [...(raw.synonyms || [])],
+      antonyms: [...(raw.antonyms || [])],
+      examples: [...(raw.examples || [])],
+      collocations: [...(raw.collocations || [])],
+    });
+    for (const k of keys) {
+      keyToIndex.set(k, nextIdx);
+    }
+  }
+
+  return result;
+}
+
+export const CURATED_VOCABULARY: CuratedVocabularyEntry[] = deduplicateCuratedVocabulary([
   ...BASE_CURATED_VOCABULARY,
   ...SESSION_VOCABULARY_NOV,
-];
+]);

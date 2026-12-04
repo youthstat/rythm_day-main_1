@@ -6,7 +6,15 @@ import {
   stripToTermKey,
   toSynonymItems,
 } from './wordEntryParser.ts';
-import { findCuratedEquivalent } from './wordMatcherFormula.ts';
+import {
+  cleanSpaces,
+  findCuratedByUkrainian,
+  findCuratedEquivalent,
+  findWordByUkrainian,
+  findWordEquivalent,
+  hasCyrillicChars,
+  hasLatinChars,
+} from './wordMatcherFormula.ts';
 
 export interface VerificationResult {
   word: WordItem;
@@ -211,6 +219,16 @@ function buildFallbackCollocations(word: WordItem): string[] {
 export async function verifyWordWithLinguisticAI(word: WordItem): Promise<VerificationResult> {
   const now = new Date().toISOString();
   const updated: WordItem = { ...word };
+  if (!word.en?.trim()) {
+    updated.aiVerified = false;
+    updated.needsReview = true;
+    return {
+      word: updated,
+      verified: false,
+      correctedIpa: Boolean(word.aiCorrectedIpa),
+      needsReview: true,
+    };
+  }
   const curated = findCuratedMatch(word.en, word.partOfSpeech);
   const bankMatch = FALLBACK_LINGUISTIC_BANK[stripToTermKey(word.en)];
 
@@ -219,6 +237,9 @@ export async function verifyWordWithLinguisticAI(word: WordItem): Promise<Verifi
 
   if (curated) {
     verifiedFromSource = true;
+    if (!updated.uk?.trim() && curated.translation?.trim()) {
+      updated.uk = curated.translation;
+    }
     const oldIpa = normalizeIpa(updated.ipa);
     const verifiedIpa = normalizeIpa(curated.ipa);
     if (verifiedIpa && oldIpa !== verifiedIpa) {
@@ -401,3 +422,191 @@ export async function expandWordCardData(word: WordItem): Promise<WordItem> {
   }
   return expanded;
 }
+
+interface MyMemoryResponse {
+  responseStatus?: number;
+  responseData?: {
+    translatedText?: string;
+    match?: number;
+  };
+}
+
+async function fetchFreeTranslation(
+  text: string,
+  from: 'en' | 'uk',
+  to: 'en' | 'uk'
+): Promise<string> {
+  const q = cleanSpaces(text);
+  if (!q || q.length > 100) return '';
+  const data = await fetchJsonWithTimeout<MyMemoryResponse>(
+    `https://api.mymemory.translated.net/get?q=${encodeURIComponent(q)}&langpair=${from}|${to}`,
+    3200
+  );
+  if (!data || Number(data.responseStatus) !== 200) return '';
+  const candidate = cleanSpaces(data.responseData?.translatedText || '')
+    .replace(/^["'«“”]+|["'»“”]+$/g, '')
+    .trim();
+  if (!candidate) return '';
+  if (/mymemory\s+warning|query\s+length|invalid\s+language/i.test(candidate)) return '';
+  if (candidate.toLowerCase() === q.toLowerCase()) return '';
+  if (to === 'uk' && !hasCyrillicChars(candidate)) return '';
+  if (to === 'en' && !hasLatinChars(candidate)) return '';
+  return candidate;
+}
+
+export interface WordLookupResult {
+  en: string;
+  uk: string;
+  ipa: string;
+  partOfSpeech: string;
+  usageUk: string;
+  synonyms: string[];
+  antonyms: string[];
+  examples: Array<{ en: string; uk: string }>;
+  collocations: string[];
+  translationSource: 'user' | 'dictionary' | 'curated' | 'online' | 'none';
+  swappedInputs: boolean;
+}
+
+/**
+ * Автоматично підбирає відсутній переклад (EN→UK або UK→EN) та IPA/частину мови
+ * зі словника користувача, кураторської бази або онлайн-перекладача.
+ * Якщо відповідник не знайдено — повертає порожнє поле без помилки, щоб слово все одно збереглося.
+ */
+export async function lookupWordTranslationAndMeta(params: {
+  en?: string;
+  uk?: string;
+  ipa?: string;
+  partOfSpeech?: string;
+  existingWords: WordItem[];
+  allowRemote?: boolean;
+}): Promise<WordLookupResult> {
+  let en = cleanSpaces(params.en || '');
+  let uk = cleanSpaces(params.uk || '');
+  let ipa = normalizeIpa(params.ipa || '');
+  let partOfSpeech = cleanSpaces(params.partOfSpeech || '');
+  let usageUk = '';
+  let synonyms: string[] = [];
+  let antonyms: string[] = [];
+  let examples: Array<{ en: string; uk: string }> = [];
+  let collocations: string[] = [];
+  let swappedInputs = false;
+  let translationSource: WordLookupResult['translationSource'] =
+    en && uk ? 'user' : 'none';
+
+  // Якщо користувач ввів українське в поле English або англійське в поле Ukrainian — міняємо місцями
+  if (en && !uk && hasCyrillicChars(en) && !hasLatinChars(en)) {
+    uk = en;
+    en = '';
+    swappedInputs = true;
+  } else if (uk && !en && hasLatinChars(uk) && !hasCyrillicChars(uk)) {
+    en = uk;
+    uk = '';
+    swappedInputs = true;
+  } else if (
+    en &&
+    uk &&
+    hasCyrillicChars(en) &&
+    !hasLatinChars(en) &&
+    hasLatinChars(uk) &&
+    !hasCyrillicChars(uk)
+  ) {
+    const tmp = en;
+    en = uk;
+    uk = tmp;
+    swappedInputs = true;
+  }
+
+  // 1) Є англійське, шукаємо український переклад + метадані
+  if (en && !uk) {
+    const dictHit = findWordEquivalent(en, partOfSpeech, params.existingWords, { allowFuzzy: true });
+    if (dictHit?.word.uk?.trim()) {
+      uk = dictHit.word.uk.trim();
+      if (!ipa && dictHit.word.ipa) ipa = normalizeIpa(dictHit.word.ipa);
+      if (!partOfSpeech && dictHit.word.partOfSpeech) partOfSpeech = dictHit.word.partOfSpeech;
+      if (!usageUk && dictHit.word.usageUk) usageUk = dictHit.word.usageUk;
+      translationSource = 'dictionary';
+    } else {
+      const curated = findCuratedEquivalent(en, partOfSpeech, { allowFuzzy: true });
+      if (curated) {
+        if (curated.translation?.trim()) {
+          uk = curated.translation.trim();
+          translationSource = 'curated';
+        }
+        if (!ipa && curated.ipa) ipa = normalizeIpa(curated.ipa);
+        if (!partOfSpeech && curated.part_of_speech) partOfSpeech = curated.part_of_speech;
+        if (!usageUk && curated.usage) usageUk = curated.usage;
+        synonyms = curated.synonyms || [];
+        antonyms = curated.antonyms || [];
+        examples = curated.examples || [];
+        collocations = curated.collocations || [];
+      } else if (params.allowRemote !== false) {
+        const onlineUk = await fetchFreeTranslation(en, 'en', 'uk');
+        if (onlineUk) {
+          uk = onlineUk;
+          translationSource = 'online';
+        }
+      }
+    }
+  }
+
+  // 2) Є тільки українське, шукаємо англійський відповідник + метадані
+  if (uk && !en) {
+    const dictUkHit = findWordByUkrainian(uk, params.existingWords);
+    if (dictUkHit?.en?.trim()) {
+      en = dictUkHit.en.trim();
+      if (!ipa && dictUkHit.ipa) ipa = normalizeIpa(dictUkHit.ipa);
+      if (!partOfSpeech && dictUkHit.partOfSpeech) partOfSpeech = dictUkHit.partOfSpeech;
+      if (!usageUk && dictUkHit.usageUk) usageUk = dictUkHit.usageUk;
+      translationSource = 'dictionary';
+    } else {
+      const curatedUk = findCuratedByUkrainian(uk);
+      if (curatedUk) {
+        en = curatedUk.term;
+        if (!ipa && curatedUk.ipa) ipa = normalizeIpa(curatedUk.ipa);
+        if (!partOfSpeech && curatedUk.part_of_speech) partOfSpeech = curatedUk.part_of_speech;
+        if (!usageUk && curatedUk.usage) usageUk = curatedUk.usage;
+        synonyms = curatedUk.synonyms || [];
+        antonyms = curatedUk.antonyms || [];
+        examples = curatedUk.examples || [];
+        collocations = curatedUk.collocations || [];
+        translationSource = 'curated';
+      } else if (params.allowRemote !== false) {
+        const onlineEn = await fetchFreeTranslation(uk, 'uk', 'en');
+        if (onlineEn) {
+          en = onlineEn;
+          translationSource = 'online';
+        }
+      }
+    }
+  }
+
+  // 3) Якщо є англійське, але ще немає IPA/POS — дотягуємо з кураторської бази миттєво
+  if (en && (!ipa || !partOfSpeech)) {
+    const curated = findCuratedEquivalent(en, partOfSpeech);
+    if (curated) {
+      if (!ipa && curated.ipa) ipa = normalizeIpa(curated.ipa);
+      if (!partOfSpeech && curated.part_of_speech) partOfSpeech = curated.part_of_speech;
+      if (!usageUk && curated.usage) usageUk = curated.usage;
+      if (synonyms.length === 0) synonyms = curated.synonyms || [];
+      if (antonyms.length === 0) antonyms = curated.antonyms || [];
+      if (examples.length === 0) examples = curated.examples || [];
+      if (collocations.length === 0) collocations = curated.collocations || [];
+    }
+  }
+
+  return {
+    en,
+    uk,
+    ipa,
+    partOfSpeech,
+    usageUk,
+    synonyms,
+    antonyms,
+    examples,
+    collocations,
+    translationSource,
+    swappedInputs,
+  };
+}
+

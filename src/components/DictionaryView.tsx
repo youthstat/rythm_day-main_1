@@ -9,6 +9,7 @@ import { CURATED_VOCABULARY } from '../data/curatedVocabulary.ts';
 import {
   STANDARD_WORD_FORMAT,
   type RejectedImportEntry,
+  type SimilarWordCandidate,
 } from '../lib/wordMatcherFormula.ts';
 import type { SynonymItem, WordItem } from '../types/app.ts';
 import {
@@ -40,15 +41,20 @@ interface DictionaryViewProps {
 
 interface PreviewResponse {
   duplicate: WordItem | null;
+  similarWords?: SimilarWordCandidate[];
   preview: {
     enNormalized: string;
+    suggestedEn?: string | null;
     spellingWarning: string | null;
     translationMatch: boolean;
     suggestedTranslationUk: string | null;
+    translationSource?: string;
+    swappedInputs?: boolean;
     ipa: string;
     audioUrl: string;
     isIpaAiGenerated: boolean;
     partOfSpeech: string;
+    usageUk?: string;
     examples: Array<{ en: string; uk: string }>;
     collocations: string[];
     similarMistakes: string[];
@@ -261,8 +267,10 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   };
 
   const handlePreview = async () => {
-    if (!enInput.trim() || !ukInput.trim()) {
-      setFormError('Fill in both required fields: English and Ukrainian.');
+    const rawEn = enInput.trim();
+    const rawUk = ukInput.trim();
+    if (!rawEn && !rawUk) {
+      setFormError('Введи хоча б англійське або українське слово.');
       return;
     }
     setFormError(null);
@@ -270,9 +278,20 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     try {
       const res = await apiFetch<PreviewResponse>('/api/words/preview', {
         method: 'POST',
-        body: JSON.stringify({ en: enInput.trim(), uk: ukInput.trim() }),
+        body: JSON.stringify({ en: rawEn, uk: rawUk }),
       });
       setPreviewData(res);
+      if (res.preview.swappedInputs) {
+        setEnInput(res.preview.enNormalized || '');
+        setUkInput(res.preview.suggestedTranslationUk || '');
+      } else {
+        if (!rawEn && res.preview.enNormalized) {
+          setEnInput(res.preview.enNormalized);
+        }
+        if (!rawUk && res.preview.suggestedTranslationUk) {
+          setUkInput(res.preview.suggestedTranslationUk);
+        }
+      }
       setEditIpa(res.preview.ipa || '');
       setEditPartOfSpeech(res.preview.partOfSpeech || '');
       setEditRegister(res.preview.register || 'нейтральне');
@@ -285,7 +304,10 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   };
 
   const handleSaveWord = async (allowAppendMeaning = false) => {
-    if (!enInput.trim() || !ukInput.trim()) return;
+    if (!enInput.trim() && !ukInput.trim()) {
+      setFormError('Введи хоча б англійське або українське слово.');
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -299,6 +321,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
           ipa: editIpa || p?.ipa || '',
           audioUrl: p?.audioUrl || '',
           partOfSpeech: editPartOfSpeech || p?.partOfSpeech || '',
+          usageUk: p?.usageUk || '',
           examples: p?.examples || [],
           collocations: p?.collocations || [],
           similarMistakes: p?.similarMistakes || [],
@@ -358,7 +381,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   };
 
   const handleSaveEdit = async () => {
-    if (!editingWord || !editWordEn.trim() || !editWordUk.trim()) return;
+    if (!editingWord || (!editWordEn.trim() && !editWordUk.trim())) return;
     setSavingEdit(true);
     try {
       const parsedAntonyms = editWordAntonyms
@@ -535,6 +558,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     try {
       const res = await apiFetch<{
         importedCount: number;
+        updatedCount?: number;
         skippedDuplicates?: number;
         rejectedRows?: number;
       }>('/api/words/import-csv', {
@@ -542,14 +566,15 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
         body: JSON.stringify({ csv: csvText }),
       });
       const details = [
-        `Імпортовано: ${res.importedCount}`,
-        res.skippedDuplicates ? `Дублікати/відповідники: ${res.skippedDuplicates}` : '',
-        res.rejectedRows ? `Відхилено (невірний формат або цифри): ${res.rejectedRows}` : '',
+        `Додано: ${res.importedCount}`,
+        res.updatedCount ? `Оновлено: ${res.updatedCount}` : '',
+        res.skippedDuplicates ? `Дублікати/схожі: ${res.skippedDuplicates}` : '',
+        res.rejectedRows ? `Пропущено: ${res.rejectedRows}` : '',
       ]
         .filter(Boolean)
         .join(' · ');
       setCsvFeedback(details);
-      if (res.importedCount > 0 && !res.rejectedRows) {
+      if ((res.importedCount > 0 || (res.updatedCount ?? 0) > 0) && !res.rejectedRows) {
         setCsvText('');
       }
       await loadWords();
@@ -590,16 +615,14 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       });
       const parts = [
         `Додано: ${res.addedCount}`,
-        `Оновлено: ${res.updatedCount}`,
-        matchedEquivalents.length > 0 ? `Відповідників знайдено: ${matchedEquivalents.length}` : '',
-        `Перевірено: ${res.verifiedCount}`,
-        rejectedEntries.length > 0 ? `Відхилено (формат/цифри): ${rejectedEntries.length}` : '',
+        res.updatedCount > 0 ? `Оновлено: ${res.updatedCount}` : '',
+        matchedEquivalents.length > 0 ? `Схожих об’єднано: ${matchedEquivalents.length}` : '',
+        res.verifiedCount > 0 ? `Перевірено: ${res.verifiedCount}` : '',
+        rejectedEntries.length > 0 ? `Пропущено: ${rejectedEntries.length}` : '',
       ].filter(Boolean);
       setStructuredFeedback(parts.join(' · '));
       if (rejectedEntries.length === 0) {
         setStructuredText('');
-      } else if (res.addedCount > 0 || res.updatedCount > 0 || matchedEquivalents.length > 0) {
-        setStructuredText(rejectedEntries.map((r) => r.suggestedTemplate).join('\n'));
       }
       await loadWords();
       onWordsChanged?.();
@@ -1077,7 +1100,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                       >
                         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                           <span className="text-sm sm:text-base font-bold text-slate-100 leading-snug break-words">
-                            {w.en}
+                            {w.en || w.uk}
                           </span>
                           {w.ipa && (
                             <span className="font-mono-script text-xs sm:text-sm text-emerald-400">
@@ -1086,7 +1109,11 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                           )}
                         </div>
                         <p className="text-xs sm:text-sm font-medium text-slate-200 break-words leading-snug">
-                          {w.uk}
+                          {w.en ? (
+                            w.uk || <span className="italic text-slate-500">без перекладу</span>
+                          ) : (
+                            <span className="italic text-slate-500">без англійського відповідника</span>
+                          )}
                         </p>
                         <p className="text-xs text-slate-400 tabular-nums">
                           {w.partOfSpeech ? `${w.partOfSpeech} · ` : ''}
@@ -1095,15 +1122,17 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                       </button>
 
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => speakEnglishWord(w.en, accent, w.audioUrl)}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-700 hover:text-slate-100"
-                          aria-label={`Pronounce ${w.en}`}
-                          title="Pronounce"
-                        >
-                          <Volume2 className="h-4 w-4" />
-                        </button>
+                        {w.en && (
+                          <button
+                            type="button"
+                            onClick={() => speakEnglishWord(w.en, accent, w.audioUrl)}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                            aria-label={`Pronounce ${w.en}`}
+                            title="Pronounce"
+                          >
+                            <Volume2 className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedWord(selectedWord?.id === w.id ? null : w)}
@@ -1140,7 +1169,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
                     {confirmDeleteId === w.id && (
                       <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs">
-                        <span className="text-rose-200">Delete "{w.en}"?</span>
+                        <span className="text-rose-200">Delete "{w.en || w.uk}"?</span>
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -1210,7 +1239,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
               {confirmDeleteId === selectedWord.id && (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs">
-                  <span className="text-rose-200">Delete "{selectedWord.en}"?</span>
+                  <span className="text-rose-200">Delete "{selectedWord.en || selectedWord.uk}"?</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1237,20 +1266,26 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                       Front
                     </span>
-                    <button
-                      onClick={() =>
-                        speakEnglishWord(selectedWord.en, accent, selectedWord.audioUrl)
-                      }
-                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800"
-                      aria-label="Pronounce"
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                    </button>
+                    {selectedWord.en && (
+                      <button
+                        onClick={() =>
+                          speakEnglishWord(selectedWord.en, accent, selectedWord.audioUrl)
+                        }
+                        className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-xl border border-slate-700 text-slate-200 hover:bg-slate-800"
+                        aria-label="Pronounce"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   <div>
                     <h2 className="text-lg font-bold text-slate-50 break-words">
-                      {selectedWord.en}
+                      {selectedWord.en || (
+                        <span className="italic text-slate-500 text-sm font-medium">
+                          без англійського відповідника
+                        </span>
+                      )}
                     </h2>
                     <p className="mt-1 font-mono-script text-xs text-emerald-400">
                       {selectedWord.ipa || 'No IPA'}
@@ -1284,7 +1319,11 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                   </span>
 
                   <p className="text-base font-bold text-slate-50 leading-snug">
-                    {selectedWord.uk}
+                    {selectedWord.uk || (
+                      <span className="italic text-slate-500 text-sm font-medium">
+                        без перекладу
+                      </span>
+                    )}
                   </p>
 
                   {selectedWord.usageUk && (
@@ -1394,9 +1433,13 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <p className="mt-2.5 text-[11px] text-slate-400 leading-relaxed">
+              Можна заповнити лише одне поле (англійською або українською) — переклад і IPA підтягнуться автоматично. Якщо не знайдуться, слово збережеться як є.
+            </p>
+
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-slate-300">English *</label>
+                <label className="block text-[11px] font-medium text-slate-300">English</label>
                 <input
                   type="text"
                   value={enInput}
@@ -1406,12 +1449,12 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-300">Ukrainian *</label>
+                <label className="block text-[11px] font-medium text-slate-300">Ukrainian</label>
                 <input
                   type="text"
                   value={ukInput}
                   onChange={(e) => setUkInput(e.target.value)}
-                  placeholder="Ukrainian translation..."
+                  placeholder="Український переклад (необов’язково)..."
                   className="mt-1 min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
                 />
               </div>
@@ -1439,17 +1482,17 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
             <div className="mt-4 flex flex-wrap gap-2">
               <button
                 onClick={handlePreview}
-                disabled={previewLoading}
+                disabled={previewLoading || (!enInput.trim() && !ukInput.trim())}
                 className="min-h-[40px] rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-200 disabled:opacity-60"
               >
-                {previewLoading ? 'Analyzing...' : 'Check & Fill IPA / Examples'}
+                {previewLoading ? 'Пошук...' : 'Знайти переклад / IPA'}
               </button>
               <button
                 onClick={() => handleSaveWord(false)}
-                disabled={saving}
-                className="min-h-[40px] rounded-xl border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                disabled={saving || (!enInput.trim() && !ukInput.trim())}
+                className="min-h-[40px] rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
               >
-                Save Directly
+                {saving ? 'Збереження...' : 'Зберегти одразу'}
               </button>
               {(enInput || ukInput || whereFound || previewData) && (
                 <button
@@ -1477,14 +1520,44 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                   <div className="rounded-xl border border-amber-800 bg-amber-950/50 p-3 text-xs text-amber-100">
                     <p className="font-semibold flex items-center gap-1.5">
                       <AlertTriangle className="h-4 w-4" />
-                      "{previewData.duplicate.en}" already exists ({previewData.duplicate.uk}).
+                      «{previewData.duplicate.en || previewData.duplicate.uk}» вже є у словнику
+                      {previewData.duplicate.uk ? ` (${previewData.duplicate.uk})` : ''}.
                     </p>
                     <button
                       onClick={() => handleSaveWord(true)}
-                      className="mt-2 min-h-[34px] rounded-lg bg-amber-700 px-3 py-1 text-xs font-medium text-white"
+                      className="mt-2 min-h-[34px] rounded-lg bg-amber-700 px-3 py-1 text-xs font-medium text-white hover:bg-amber-600"
                     >
-                      Add as additional meaning
+                      Оновити / додати значення
                     </button>
+                  </div>
+                )}
+
+                {previewData.similarWords && previewData.similarWords.length > 0 && (
+                  <div className="rounded-xl border border-sky-900/70 bg-sky-950/30 p-2.5 text-xs space-y-1.5">
+                    <p className="text-[11px] font-semibold text-sky-300">
+                      Схожі слова (натисни, щоб підставити):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {previewData.similarWords.map((sw, i) => (
+                        <button
+                          key={`${sw.en}-${sw.uk}-${i}`}
+                          type="button"
+                          onClick={() => {
+                            if (sw.en) setEnInput(sw.en);
+                            if (sw.uk) setUkInput(sw.uk);
+                            if (sw.ipa) setEditIpa(sw.ipa);
+                            if (sw.partOfSpeech) setEditPartOfSpeech(sw.partOfSpeech);
+                          }}
+                          className="rounded-lg border border-sky-800/70 bg-slate-900 px-2.5 py-1 text-[11px] text-sky-100 hover:bg-sky-900/50 text-left"
+                        >
+                          <span className="font-semibold">{sw.en}</span>
+                          {sw.uk ? <span className="text-slate-300"> — {sw.uk}</span> : null}
+                          {sw.ipa ? (
+                            <span className="ml-1 font-mono-script text-emerald-400">{sw.ipa}</span>
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -1500,16 +1573,30 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                   </div>
                 )}
 
-                {!previewData.preview.translationMatch &&
-                  previewData.preview.suggestedTranslationUk && (
+                {previewData.preview.suggestedTranslationUk &&
+                  previewData.preview.suggestedTranslationUk !== ukInput.trim() && (
                     <div className="rounded-xl border border-amber-800 bg-amber-950/50 p-2.5 text-xs text-amber-100">
-                      Suggested translation:{' '}
+                      Знайдений переклад:{' '}
                       <strong>{previewData.preview.suggestedTranslationUk}</strong>{' '}
                       <button
                         onClick={() => setUkInput(previewData.preview.suggestedTranslationUk || ukInput)}
                         className="ml-2 underline font-semibold"
                       >
-                        Apply
+                        Підставити
+                      </button>
+                    </div>
+                  )}
+
+                {previewData.preview.suggestedEn &&
+                  previewData.preview.suggestedEn !== enInput.trim() && (
+                    <div className="rounded-xl border border-amber-800 bg-amber-950/50 p-2.5 text-xs text-amber-100">
+                      Знайдений англійський відповідник:{' '}
+                      <strong>{previewData.preview.suggestedEn}</strong>{' '}
+                      <button
+                        onClick={() => setEnInput(previewData.preview.suggestedEn || enInput)}
+                        className="ml-2 underline font-semibold"
+                      >
+                        Підставити
                       </button>
                     </div>
                   )}
@@ -1626,7 +1713,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label className="text-[11px] text-slate-400">English *</label>
+                <label className="text-[11px] text-slate-400">English</label>
                 <input
                   value={editWordEn}
                   onChange={(e) => setEditWordEn(e.target.value)}
@@ -1634,7 +1721,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-slate-400">Ukrainian *</label>
+                <label className="text-[11px] text-slate-400">Ukrainian</label>
                 <input
                   value={editWordUk}
                   onChange={(e) => setEditWordUk(e.target.value)}
@@ -1821,7 +1908,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-slate-400">
-                Format: <code>en,uk,ipa,partOfSpeech,frequencyLabel,register,status,whereFound</code>
+                Підтримуються <code>,</code> / <code>;</code> / табуляція, опційні IPA та частина мови, а також рядки лише англійською або українською. Приклад:{' '}
+                <code>en,uk,ipa,partOfSpeech</code>
               </p>
               {csvText.trim() && (
                 <button
@@ -1872,13 +1960,16 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Вставте рядки у точному форматі:<br />
+              Вставте слова у <strong>будь-якому зручному форматі</strong>: через <code>—</code>, <code>-</code>, <code>:</code>, <code>=</code>, <code>|</code>, таблицю, JSON, CSV, картки або просто по одному слову в рядок (англійською чи українською).<br />
+              <span className="text-slate-400">
+                Приклад розширеного рядка (необов’язково):{' '}
+              </span>
               <code className="text-emerald-300 break-words">
                 {STANDARD_WORD_FORMAT}
               </code>
               <br />
               <span className="text-slate-400">
-                Числа, дати та рядки з неповним оформленням (без перекладу, IPA чи частини мови) не додаються до бази. Формула автоматично шукає канонічні та морфологічні відповідники.
+                Схожі слова й дублікати автоматично об’єднуються, а відсутній переклад чи IPA підтягуються зі словника (якщо не знайдуться — слово все одно збережеться).
               </span>
             </p>
             <div className="space-y-1.5">
@@ -1905,7 +1996,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 rows={7}
                 value={structuredText}
                 onChange={(e) => setStructuredText(e.target.value)}
-                placeholder="a hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase — Синоніми: [protection against] — Антоніми: [exposure] — Вживання: фінанси та ризики"
+                placeholder={'resilient — стійкий\na loophole (лазівка)\nabolish\nвитривалість\na hedge against — страховка від — /ə hɛdʒ əˈɡɛnst/ — phrase'}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono-script text-xs text-slate-100"
               />
             </div>
@@ -1917,7 +2008,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
             {structuredDiagnostics && structuredDiagnostics.matchedEquivalents.length > 0 && (
               <div className="rounded-xl border border-sky-900/70 bg-sky-950/30 p-3 space-y-1">
                 <p className="text-xs font-semibold text-sky-300">
-                  Знайдені відповідники у словнику ({structuredDiagnostics.matchedEquivalents.length}):
+                  Знайдені схожі слова у словнику ({structuredDiagnostics.matchedEquivalents.length}):
                 </p>
                 <ul className="space-y-0.5 text-[11px] text-sky-100/90">
                   {structuredDiagnostics.matchedEquivalents.slice(0, 8).map((eq, i) => (
@@ -1932,7 +2023,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               <div className="rounded-xl border border-amber-800/80 bg-amber-950/35 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-bold text-amber-200">
-                    Не додано через формат або цифри ({structuredDiagnostics.rejectedEntries.length}):
+                    Пропущені рядки ({structuredDiagnostics.rejectedEntries.length}):
                   </p>
                   <button
                     type="button"
@@ -1945,7 +2036,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                     }
                     className="min-h-[30px] rounded-lg border border-amber-600/70 bg-slate-900 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-slate-800"
                   >
-                    Підставити шаблони в поле
+                    Підставити для редагування
                   </button>
                 </div>
                 <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
@@ -1971,7 +2062,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               disabled={structuredImporting}
               className="w-full min-h-[42px] rounded-xl bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
             >
-              {structuredImporting ? 'Перевірка формату й відповідників...' : 'Перевірити і додати у словник'}
+              {structuredImporting ? 'Імпортування та пошук перекладів...' : 'Імпортувати у словник'}
             </button>
           </div>
         </div>

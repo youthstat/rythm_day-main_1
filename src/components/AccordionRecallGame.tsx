@@ -135,7 +135,10 @@ export const AccordionRecallGame: React.FC<AccordionRecallGameProps> = ({
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const baseWordPool = useMemo(
-    () => (allWords.length > 0 ? allWords : practiceWords),
+    () =>
+      (allWords.length > 0 ? allWords : practiceWords).filter(
+        (w) => Boolean(w.en?.trim() && w.uk?.trim())
+      ),
     [allWords, practiceWords]
   );
 
