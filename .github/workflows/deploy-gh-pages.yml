@@ -24,18 +24,33 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install dependencies
+      - name: Install frontend dependencies
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const serverOnly = [
+              '@google/genai',
+              'express',
+              'compression',
+              'tsx',
+              '@types/express',
+              '@types/compression',
+            ];
+            for (const name of serverOnly) {
+              if (pkg.dependencies) delete pkg.dependencies[name];
+              if (pkg.devDependencies) delete pkg.devDependencies[name];
+            }
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
+          rm -f package-lock.json
+          npm install --no-audit --no-fund --no-package-lock
 
       - name: Build
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
           VITE_APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          VITE_AI_API_URL: ${{ vars.VITE_AI_API_URL || '' }}
         run: npm run build:pages
 
       - name: SPA fallback and .nojekyll
