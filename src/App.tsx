@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   getLastCloudAuthError,
   signInOwner,
@@ -6,6 +6,10 @@ import {
 } from './lib/ownerAuth.ts';
 import { APP_CONFIG } from './config/appConfig.ts';
 import { apiFetch, speakEnglishWord } from './lib/api.ts';
+import {
+  getStoredAiEnabled,
+  setStoredAiEnabled,
+} from './lib/aiWordAssistant.ts';
 import { auth } from './lib/firebase.ts';
 import {
   flushCloudAppStateSave,
@@ -25,20 +29,11 @@ import {
 import type { DashboardResponse, NotificationSettings, WordItem } from './types/app.ts';
 import { AuthScreen, isUnlocked } from './components/AuthScreen.tsx';
 import { TodayView } from './components/TodayView.tsx';
-import {
-  EnglishWorkspace,
-  type EnglishOuterTab,
-  type EnglishTab,
-  type EnglishTaskMode,
+import type {
+  EnglishOuterTab,
+  EnglishTab,
+  EnglishTaskMode,
 } from './components/EnglishWorkspace.tsx';
-import { YogaWorkspace } from './components/YogaWorkspace.tsx';
-import { DebatesWorkspace } from './components/DebatesWorkspace.tsx';
-import { SelfDevWorkspace } from './components/SelfDevWorkspace.tsx';
-import { ScreenwritingWorkspace } from './components/ScreenwritingWorkspace.tsx';
-import { ProgressView } from './components/ProgressView.tsx';
-import { NotesView } from './components/NotesView.tsx';
-import { SettingsView } from './components/SettingsView.tsx';
-import { DeveloperWindowModal } from './components/DeveloperWindowModal.tsx';
 import { OfflineIndicator } from './hooks/usePWAInstall.tsx';
 import {
   ArrowRight,
@@ -53,10 +48,55 @@ import {
   Home,
   RotateCw,
   Settings,
+  Sparkles,
   TrendingUp,
   Volume2,
   X,
 } from 'lucide-react';
+
+const loadEnglishWorkspace = () => import('./components/EnglishWorkspace.tsx');
+const EnglishWorkspace = lazy(() =>
+  loadEnglishWorkspace().then((m) => ({ default: m.EnglishWorkspace }))
+);
+const YogaWorkspace = lazy(() =>
+  import('./components/YogaWorkspace.tsx').then((m) => ({ default: m.YogaWorkspace }))
+);
+const DebatesWorkspace = lazy(() =>
+  import('./components/DebatesWorkspace.tsx').then((m) => ({ default: m.DebatesWorkspace }))
+);
+const SelfDevWorkspace = lazy(() =>
+  import('./components/SelfDevWorkspace.tsx').then((m) => ({ default: m.SelfDevWorkspace }))
+);
+const ScreenwritingWorkspace = lazy(() =>
+  import('./components/ScreenwritingWorkspace.tsx').then((m) => ({
+    default: m.ScreenwritingWorkspace,
+  }))
+);
+const ProgressView = lazy(() =>
+  import('./components/ProgressView.tsx').then((m) => ({ default: m.ProgressView }))
+);
+const NotesView = lazy(() =>
+  import('./components/NotesView.tsx').then((m) => ({ default: m.NotesView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
+);
+const DeveloperWindowModal = lazy(() =>
+  import('./components/DeveloperWindowModal.tsx').then((m) => ({
+    default: m.DeveloperWindowModal,
+  }))
+);
+const AiWordHelperModal = lazy(() =>
+  import('./components/AiWordHelperModal.tsx').then((m) => ({
+    default: m.AiWordHelperModal,
+  }))
+);
+
+const LazyPanelFallback = (
+  <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 text-center text-xs text-slate-400">
+    Завантаження...
+  </div>
+);
 
 type ActiveModule = 'home' | 'english' | 'screenwriting' | 'notes' | 'progress' | 'settings';
 type HomeSubTrack = 'yoga' | 'debates' | 'self_dev' | null;
@@ -72,12 +112,18 @@ export default function App() {
   const [dashError, setDashError] = useState<string | null>(null);
 
   const [activeModule, setActiveModule] = useState<ActiveModule>('home');
+  const [visitedEnglish, setVisitedEnglish] = useState(false);
   const [homeSubTrack, setHomeSubTrack] = useState<HomeSubTrack>(null);
   const [englishOuterTab, setEnglishOuterTab] = useState<EnglishOuterTab>('tasks');
   const [englishTaskMode, setEnglishTaskMode] = useState<EnglishTaskMode>('swipes');
   const [englishInnerTab, setEnglishInnerTab] = useState<EnglishTab>('daily');
   const [deepLinkLessonId, setDeepLinkLessonId] = useState<number | null>(null);
   const [focusedWordId, setFocusedWordId] = useState<number | null>(null);
+  const [wordsRefreshSignal, setWordsRefreshSignal] = useState(0);
+
+  const [aiEnabled, setAiEnabled] = useState<boolean>(() => getStoredAiEnabled());
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiInitialQuery, setAiInitialQuery] = useState('');
 
   const [devWindowOpen, setDevWindowOpen] = useState(false);
 
@@ -98,7 +144,57 @@ export default function App() {
 
   useEffect(() => {
     dashboardRef.current = dashboard;
+    if (typeof dashboard?.user.aiEnabled === 'boolean') {
+      setAiEnabled(dashboard.user.aiEnabled);
+      setStoredAiEnabled(dashboard.user.aiEnabled);
+    }
   }, [dashboard]);
+
+  useEffect(() => {
+    if (activeModule === 'english') {
+      setVisitedEnglish(true);
+    }
+  }, [activeModule]);
+
+  useEffect(() => {
+    if (!unlocked) return;
+    // Prefetch the English workspace chunk quietly while idle so first click is instant
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => {
+        void loadEnglishWorkspace();
+      }, { timeout: 1200 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => {
+      void loadEnglishWorkspace();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [unlocked]);
+
+  const handleToggleAi = useCallback(async (nextEnabled: boolean) => {
+    setAiEnabled(nextEnabled);
+    setStoredAiEnabled(nextEnabled);
+    try {
+      await apiFetch('/api/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ aiEnabled: nextEnabled }),
+      });
+      setDashboard((prev) =>
+        prev ? { ...prev, user: { ...prev.user, aiEnabled: nextEnabled } } : prev
+      );
+    } catch {
+      // local preference already saved
+    }
+  }, []);
+
+  const openAiHelper = useCallback((initialQuery = '') => {
+    setAiInitialQuery(initialQuery);
+    setAiModalOpen(true);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add('dark');
@@ -200,10 +296,12 @@ export default function App() {
   }, []);
 
   const connectCloudSession = useCallback(async () => {
+    // Render local dashboard immediately instead of blocking first paint on network sync
+    await fetchDashboard();
+
     if (!APP_CONFIG.firebaseEnabled) {
       setCloud('offline');
       setCloudError('Firebase вимкнено в config.json.');
-      await fetchDashboard();
       return;
     }
 
@@ -214,13 +312,14 @@ export default function App() {
       await hydrateLocalStoreFromCloud(user);
       setCloud('online');
       setCloudError(null);
+      await fetchDashboard();
+      setWordsRefreshSignal((v) => v + 1);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Не вдалося синхронізуватися з Firestore';
       console.error('Failed to sync from Firestore:', err);
       setCloud('offline');
       setCloudError(getLastCloudSyncError() || getLastCloudAuthError() || msg);
     }
-    await fetchDashboard();
   }, [fetchDashboard]);
 
   const handleGoogleCloudConnect = async () => {
@@ -587,8 +686,30 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Right: Notifications Bell + Clickable Cloud Sync Dot + Desktop Gear icon */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right: AI Word/Slang Button + Notifications Bell + Clickable Cloud Sync Dot + Desktop Gear icon */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {dashboard && (
+              <button
+                type="button"
+                onClick={() => openAiHelper('')}
+                aria-label="AI переклад і сленг"
+                title={aiEnabled ? 'AI увімкнено — розібрати слово / сленг' : 'Увімкнути AI для слів і сленгу'}
+                className={`relative min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+                  aiEnabled
+                    ? 'border-emerald-600/80 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/50'
+                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span className="text-[11px] sm:text-xs">AI</span>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    aiEnabled ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+              </button>
+            )}
+
             {dashboard && (
               <button
                 type="button"
@@ -792,83 +913,96 @@ export default function App() {
           </div>
         ) : dashboard ? (
           <>
-            {activeModule === 'home' && !homeSubTrack && (
+            {/* Keep Home mounted for instant 0ms back/forth switching */}
+            <div className={activeModule === 'home' && !homeSubTrack ? '' : 'hidden'}>
               <TodayView
                 dashboard={dashboard}
                 onOpenTrack={openTrackFromHome}
                 onRefresh={fetchDashboard}
                 onOpenDeveloperWindow={() => setDevWindowOpen(true)}
               />
-            )}
+            </div>
 
-            {activeModule === 'home' && homeSubTrack === 'yoga' && (
-              <YogaWorkspace
-                dashboard={dashboard}
-                onBack={() => setHomeSubTrack(null)}
-                onRefresh={fetchDashboard}
-              />
-            )}
+            <Suspense fallback={LazyPanelFallback}>
+              {activeModule === 'home' && homeSubTrack === 'yoga' && (
+                <YogaWorkspace
+                  dashboard={dashboard}
+                  onBack={() => setHomeSubTrack(null)}
+                  onRefresh={fetchDashboard}
+                />
+              )}
 
-            {activeModule === 'home' && homeSubTrack === 'debates' && (
-              <DebatesWorkspace
-                dashboard={dashboard}
-                onBack={() => setHomeSubTrack(null)}
-                onRefresh={fetchDashboard}
-              />
-            )}
+              {activeModule === 'home' && homeSubTrack === 'debates' && (
+                <DebatesWorkspace
+                  dashboard={dashboard}
+                  onBack={() => setHomeSubTrack(null)}
+                  onRefresh={fetchDashboard}
+                />
+              )}
 
-            {activeModule === 'home' && homeSubTrack === 'self_dev' && (
-              <SelfDevWorkspace
-                dashboard={dashboard}
-                onBack={() => setHomeSubTrack(null)}
-                onRefresh={fetchDashboard}
-              />
-            )}
+              {activeModule === 'home' && homeSubTrack === 'self_dev' && (
+                <SelfDevWorkspace
+                  dashboard={dashboard}
+                  onBack={() => setHomeSubTrack(null)}
+                  onRefresh={fetchDashboard}
+                />
+              )}
 
-            {activeModule === 'english' && (
-              <EnglishWorkspace
-                dashboard={dashboard}
-                initialOuterTab={englishOuterTab}
-                initialTaskMode={englishTaskMode}
-                focusedWordId={focusedWordId}
-                onClearFocusedWord={() => setFocusedWordId(null)}
-                initialLessonId={deepLinkLessonId}
-                initialTab={englishInnerTab}
-                onRefresh={fetchDashboard}
-              />
-            )}
+              {/* Keep EnglishWorkspace mounted after first visit for instant switching */}
+              {(visitedEnglish || activeModule === 'english') && (
+                <div className={activeModule === 'english' ? '' : 'hidden'}>
+                  <EnglishWorkspace
+                    dashboard={dashboard}
+                    initialOuterTab={englishOuterTab}
+                    initialTaskMode={englishTaskMode}
+                    focusedWordId={focusedWordId}
+                    onClearFocusedWord={() => setFocusedWordId(null)}
+                    initialLessonId={deepLinkLessonId}
+                    initialTab={englishInnerTab}
+                    refreshSignal={wordsRefreshSignal}
+                    aiEnabled={aiEnabled}
+                    onToggleAi={handleToggleAi}
+                    onOpenAiHelper={openAiHelper}
+                    onRefresh={fetchDashboard}
+                  />
+                </div>
+              )}
 
-            {activeModule === 'screenwriting' && (
-              <ScreenwritingWorkspace
-                dashboard={dashboard}
-                onRefresh={fetchDashboard}
-              />
-            )}
+              {activeModule === 'screenwriting' && (
+                <ScreenwritingWorkspace
+                  dashboard={dashboard}
+                  onRefresh={fetchDashboard}
+                />
+              )}
 
-            {activeModule === 'notes' && <NotesView />}
+              {activeModule === 'notes' && <NotesView />}
 
-            {activeModule === 'progress' && (
-              <ProgressView dashboard={dashboard} onRefresh={fetchDashboard} />
-            )}
+              {activeModule === 'progress' && (
+                <ProgressView dashboard={dashboard} onRefresh={fetchDashboard} />
+              )}
 
-            {activeModule === 'settings' && (
-              <SettingsView
-                dashboard={dashboard}
-                cloudStatus={cloud}
-                cloudError={cloudError}
-                cloudSigningIn={cloudSigningIn}
-                onGoogleCloudSignIn={handleGoogleCloudConnect}
-                onSyncNow={connectCloudSession}
-                onRefresh={fetchDashboard}
-                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
-                onTestNotification={(settings) => runReminderCheck(true, settings)}
-                onSignOut={() => {
-                  setUnlocked(false);
-                  setDashboard(null);
-                  setCloud('offline');
-                }}
-              />
-            )}
+              {activeModule === 'settings' && (
+                <SettingsView
+                  dashboard={dashboard}
+                  cloudStatus={cloud}
+                  cloudError={cloudError}
+                  cloudSigningIn={cloudSigningIn}
+                  aiEnabled={aiEnabled}
+                  onToggleAi={handleToggleAi}
+                  onOpenAiHelper={() => openAiHelper('')}
+                  onGoogleCloudSignIn={handleGoogleCloudConnect}
+                  onSyncNow={connectCloudSession}
+                  onRefresh={fetchDashboard}
+                  onOpenDeveloperWindow={() => setDevWindowOpen(true)}
+                  onTestNotification={(settings) => runReminderCheck(true, settings)}
+                  onSignOut={() => {
+                    setUnlocked(false);
+                    setDashboard(null);
+                    setCloud('offline');
+                  }}
+                />
+              )}
+            </Suspense>
           </>
         ) : null}
       </main>
@@ -1216,10 +1350,31 @@ export default function App() {
         </div>
       </nav>
 
-      <DeveloperWindowModal
-        isOpen={devWindowOpen}
-        onClose={() => setDevWindowOpen(false)}
-      />
+      {devWindowOpen && (
+        <Suspense fallback={null}>
+          <DeveloperWindowModal
+            isOpen={devWindowOpen}
+            onClose={() => setDevWindowOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {aiModalOpen && (
+        <Suspense fallback={null}>
+          <AiWordHelperModal
+            open={aiModalOpen}
+            aiEnabled={aiEnabled}
+            accent={dashboard?.user.accent || 'US'}
+            initialQuery={aiInitialQuery}
+            onToggleAi={handleToggleAi}
+            onClose={() => setAiModalOpen(false)}
+            onWordAdded={() => {
+              setWordsRefreshSignal((v) => v + 1);
+              void fetchDashboard();
+            }}
+          />
+        </Suspense>
+      )}
 
       <OfflineIndicator />
     </div>

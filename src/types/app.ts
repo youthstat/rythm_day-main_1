@@ -51,6 +51,7 @@ export interface UserProfile {
   watchedFilmsJson?: string[] | null;
   grammarCompletedIdsJson?: string[] | null;
   notificationSettingsJson?: NotificationSettings | null;
+  aiEnabled?: boolean;
 }
 
 export interface DailyPlan {

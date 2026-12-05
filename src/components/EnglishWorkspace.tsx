@@ -94,6 +94,9 @@ interface EnglishWorkspaceProps {
   initialLessonId?: number | null;
   initialTab?: EnglishTab;
   refreshSignal?: number;
+  aiEnabled?: boolean;
+  onToggleAi?: (enabled: boolean) => Promise<void> | void;
+  onOpenAiHelper?: (initialQuery?: string) => void;
   onBack?: () => void;
   onRefresh: () => void;
   onOpenDeveloperWindow?: () => void;
@@ -436,6 +439,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   initialLessonId,
   initialTab = 'grammar',
   refreshSignal = 0,
+  aiEnabled = false,
+  onToggleAi,
+  onOpenAiHelper,
   onBack,
   onRefresh,
   onOpenDeveloperWindow,
@@ -1625,6 +1631,9 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
           accent={dashboard.user.accent}
           todayIso={dashboard.today}
           refreshSignal={refreshSignal}
+          aiEnabled={aiEnabled}
+          onToggleAi={onToggleAi}
+          onOpenAiHelper={onOpenAiHelper}
           onWordsChanged={() => {
             void loadWorkspaceData();
             onRefresh();

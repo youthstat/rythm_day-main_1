@@ -12,6 +12,10 @@ import {
   isStandalonePwaClient,
   normalizeNotificationSettings,
 } from '../lib/notifications.ts';
+import {
+  checkAiServerStatus,
+  type AiServerStatus,
+} from '../lib/aiWordAssistant.ts';
 import type { DashboardResponse, NotificationSettings, ScheduleItem } from '../types/app.ts';
 import {
   Bell,
@@ -23,6 +27,7 @@ import {
   LogOut,
   RefreshCw,
   Smartphone,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 
@@ -31,6 +36,9 @@ interface SettingsViewProps {
   cloudStatus?: 'connecting' | 'online' | 'offline';
   cloudError?: string | null;
   cloudSigningIn?: boolean;
+  aiEnabled?: boolean;
+  onToggleAi?: (enabled: boolean) => Promise<void> | void;
+  onOpenAiHelper?: () => void;
   onGoogleCloudSignIn?: () => Promise<void> | void;
   onSyncNow?: () => Promise<void> | void;
   onRefresh: () => void;
@@ -46,6 +54,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   cloudStatus = 'offline',
   cloudError = null,
   cloudSigningIn = false,
+  aiEnabled = false,
+  onToggleAi,
+  onOpenAiHelper,
   onGoogleCloudSignIn,
   onSyncNow,
   onRefresh,
@@ -70,12 +81,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [aiServerStatus, setAiServerStatus] = useState<AiServerStatus | null>(null);
 
   useEffect(() => {
     if (dashboard.user.notificationSettingsJson) {
       setNotifSettings(normalizeNotificationSettings(dashboard.user.notificationSettingsJson));
     }
   }, [dashboard.user.notificationSettingsJson]);
+
+  useEffect(() => {
+    if (!aiEnabled) {
+      setAiServerStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void checkAiServerStatus().then((st) => {
+      if (!cancelled) setAiServerStatus(st);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [aiEnabled]);
 
   const handleRequestPermission = async () => {
     setNotifStatusMsg(null);
@@ -536,8 +562,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Cloud Sync + Backup + Account */}
+        {/* AI Assistant + Cloud Sync + Backup + Account */}
         <div className="lg:col-span-5 space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-emerald-400" />
+                <h2 className="text-sm font-bold text-slate-100">AI Помічник (Слова й сленг)</h2>
+              </div>
+              {onToggleAi && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={aiEnabled}
+                  onClick={() => void onToggleAi(!aiEnabled)}
+                  className={`min-h-[32px] rounded-xl px-3 text-xs font-semibold transition-colors ${
+                    aiEnabled
+                      ? 'bg-emerald-700 text-white hover:bg-emerald-600'
+                      : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {aiEnabled ? 'Увімкнено' : 'Вимкнено'}
+                </button>
+              )}
+            </div>
+
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {aiEnabled
+                ? aiServerStatus === null
+                  ? 'Перевірка підключення до Google Cloud...'
+                  : aiServerStatus.reachable && aiServerStatus.available
+                    ? 'AI активний (Google Cloud). Швидко пояснює розмовні слова, сленг, переклад, коли зустрічається та додає в базу однією кнопкою.'
+                    : aiServerStatus.reachable
+                      ? 'Сервер підключено, але потрібно перевірити ключ Gemini в Settings > Secrets.'
+                      : 'Статичний GitHub Pages не запускає AI-сервер. Для швидкої роботи й AI відкрий застосунок через Google Cloud.'
+                : 'Вимкнено за замовчуванням. Увімкни, коли хочеш розбирати сленг, розмовні фрази й контекст вживання.'}
+            </p>
+
+            {onOpenAiHelper && (
+              <button
+                type="button"
+                onClick={onOpenAiHelper}
+                className="w-full min-h-[38px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/70 bg-emerald-950/35 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Відкрити AI Словник / Сленг
+              </button>
+            )}
+          </div>
+
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-100">Firebase Cloud Sync</h2>

@@ -32,10 +32,20 @@ import {
   X,
 } from 'lucide-react';
 
+import {
+  analyzeWordWithAi,
+  buildUsageNoteFromAi,
+  buildWordPayloadFromAiAnalysis,
+  type AiWordAnalysis,
+} from '../lib/aiWordAssistant.ts';
+
 interface DictionaryViewProps {
   accent: 'US' | 'UK';
   todayIso?: string;
   refreshSignal?: number;
+  aiEnabled?: boolean;
+  onToggleAi?: (enabled: boolean) => Promise<void> | void;
+  onOpenAiHelper?: (initialQuery?: string) => void;
   onWordsChanged?: () => void;
 }
 
@@ -144,11 +154,15 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   accent,
   todayIso,
   refreshSignal = 0,
+  aiEnabled = false,
+  onToggleAi,
+  onOpenAiHelper,
   onWordsChanged,
 }) => {
   const effectiveToday = todayIso || new Date().toISOString().slice(0, 10);
   const [wordsList, setWordsList] = useState<WordItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('усі');
   const [todayRepeatOnly, setTodayRepeatOnly] = useState(false);
@@ -190,6 +204,8 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
   const [editRegister, setEditRegister] = useState('нейтральне');
   const [editCats, setEditCats] = useState<Array<{ name: string; type: 'тема' | 'тип' | 'рівень' | 'ситуація' }>>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [aiWordLoading, setAiWordLoading] = useState(false);
+  const [aiWordResult, setAiWordResult] = useState<AiWordAnalysis | null>(null);
 
   // Edit existing word modal
   const [editingWord, setEditingWord] = useState<WordItem | null>(null);
@@ -346,10 +362,80 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
       setEditIpa('');
       setEditPartOfSpeech('');
       setPreviewData(null);
+      setAiWordResult(null);
       await loadWords();
       onWordsChanged?.();
     } catch (err: unknown) {
       setFormError(err instanceof Error ? err.message : 'Failed to save word');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAiAnalyzeInModal = async () => {
+    const query = (enInput.trim() || ukInput.trim());
+    if (!query) {
+      setFormError('Введи слово, розмовну фразу або сленг (EN чи UK).');
+      return;
+    }
+    setFormError(null);
+    if (!aiEnabled) {
+      await onToggleAi?.(true);
+    }
+    setAiWordLoading(true);
+    try {
+      const { analysis } = await analyzeWordWithAi({
+        query,
+        context: whereFound.trim(),
+        accent,
+      });
+      setAiWordResult(analysis);
+      if (analysis.en) setEnInput(analysis.en);
+      if (analysis.uk) setUkInput(analysis.uk);
+      if (analysis.ipa) setEditIpa(analysis.ipa);
+      if (analysis.partOfSpeech) setEditPartOfSpeech(analysis.partOfSpeech);
+      if (analysis.register) setEditRegister(analysis.register);
+      if (analysis.categories?.length) setEditCats(analysis.categories);
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'AI аналіз не вдався.');
+    } finally {
+      setAiWordLoading(false);
+    }
+  };
+
+  const handleSaveAiWordFromModal = async () => {
+    if (!aiWordResult || saving) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      const payload = buildWordPayloadFromAiAnalysis(
+        {
+          ...aiWordResult,
+          en: enInput.trim() || aiWordResult.en,
+          uk: ukInput.trim() || aiWordResult.uk,
+          ipa: editIpa.trim() || aiWordResult.ipa,
+          partOfSpeech: editPartOfSpeech.trim() || aiWordResult.partOfSpeech,
+          register: (editRegister as AiWordAnalysis['register']) || aiWordResult.register,
+          categories: editCats.length ? editCats : aiWordResult.categories,
+        },
+        { whereFound: whereFound.trim() || undefined }
+      );
+      await apiFetch('/api/words', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setShowAddModal(false);
+      setEnInput('');
+      setUkInput('');
+      setWhereFound('');
+      setEditIpa('');
+      setEditPartOfSpeech('');
+      setPreviewData(null);
+      setAiWordResult(null);
+      await loadWords();
+      onWordsChanged?.();
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Не вдалося додати слово.');
     } finally {
       setSaving(false);
     }
@@ -717,6 +803,29 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
     posFilter,
   ]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: wordsList.length };
+    for (const chip of PRACTICE_CATEGORY_CHIPS) {
+      if (chip.id !== 'all') counts[chip.id] = 0;
+    }
+    for (const w of wordsList) {
+      const cats = getWordPracticeCategories(w);
+      for (const c of cats) {
+        counts[c] = (counts[c] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [wordsList]);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [search, statusFilter, todayRepeatOnly, topicFilter, categoryFilter, repetitionFilter, posFilter]);
+
+  const visibleWords = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit]
+  );
+
   const toggleCat = (
     list: Array<{ name: string; type: 'тема' | 'тип' | 'рівень' | 'ситуація' }>,
     setter: (next: Array<{ name: string; type: 'тема' | 'тип' | 'рівень' | 'ситуація' }>) => void,
@@ -751,6 +860,20 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               <Plus className="h-3.5 w-3.5" />
               Add Word
             </button>
+            {onOpenAiHelper && (
+              <button
+                type="button"
+                onClick={() => onOpenAiHelper(search.trim())}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  aiEnabled
+                    ? 'border-amber-600/70 bg-amber-950/40 text-amber-200 hover:bg-amber-900/50'
+                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                AI Сленг
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1012,10 +1135,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
         {/* Category Filter Strip */}
         <div className="flex flex-wrap items-center gap-1.5">
           {PRACTICE_CATEGORY_CHIPS.map((chip) => {
-            const count =
-              chip.id === 'all'
-                ? wordsList.length
-                : wordsList.filter((w) => getWordPracticeCategories(w).includes(chip.id)).length;
+            const count = categoryCounts[chip.id] ?? 0;
             return (
               <button
                 key={chip.id}
@@ -1048,8 +1168,9 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
               No words match your filters. Tap Add Word or adjust filters.
             </div>
           ) : (
+            <>
             <ul className="divide-y divide-slate-800">
-              {filtered.map((w) => {
+              {visibleWords.map((w) => {
                 const isSelected = selectedIds.includes(w.id);
 
                 return (
@@ -1192,6 +1313,30 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 );
               })}
             </ul>
+            {filtered.length > visibleLimit && (
+              <div className="border-t border-slate-800 px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 bg-slate-950/50 text-xs">
+                <span className="text-slate-400 tabular-nums">
+                  Показано {visibleWords.length} із {filtered.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 60)}
+                    className="min-h-[34px] rounded-xl border border-slate-700 bg-slate-900 px-3 font-semibold text-slate-100 hover:bg-slate-800"
+                  >
+                    Показати ще (+60)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(filtered.length)}
+                    className="min-h-[34px] rounded-xl border border-slate-800 px-2.5 text-slate-300 hover:bg-slate-800"
+                  >
+                    Усі
+                  </button>
+                </div>
+              </div>
+            )}
+            </>
           )}
         </div>
 
@@ -1481,20 +1626,37 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
 
             <div className="mt-4 flex flex-wrap gap-2">
               <button
-                onClick={handlePreview}
-                disabled={previewLoading || (!enInput.trim() && !ukInput.trim())}
-                className="min-h-[40px] rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-200 disabled:opacity-60"
+                type="button"
+                onClick={() => void handleAiAnalyzeInModal()}
+                disabled={aiWordLoading || (!enInput.trim() && !ukInput.trim())}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-amber-600/70 bg-amber-950/50 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-900/60 disabled:opacity-60"
               >
-                {previewLoading ? 'Пошук...' : 'Знайти переклад / IPA'}
+                <Sparkles className="h-3.5 w-3.5" />
+                {aiWordLoading
+                  ? 'AI аналізує...'
+                  : aiEnabled
+                    ? 'AI: переклад і коли вживати'
+                    : 'Увімкнути AI і розібрати'}
               </button>
               <button
-                onClick={() => handleSaveWord(false)}
+                type="button"
+                onClick={handlePreview}
+                disabled={previewLoading || (!enInput.trim() && !ukInput.trim())}
+                className="min-h-[40px] rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-200 disabled:opacity-60"
+              >
+                {previewLoading ? 'Пошук...' : 'Словник / IPA'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  aiWordResult ? void handleSaveAiWordFromModal() : void handleSaveWord(false)
+                }
                 disabled={saving || (!enInput.trim() && !ukInput.trim())}
                 className="min-h-[40px] rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
               >
-                {saving ? 'Збереження...' : 'Зберегти одразу'}
+                {saving ? 'Збереження...' : 'Додати до бази слів'}
               </button>
-              {(enInput || ukInput || whereFound || previewData) && (
+              {(enInput || ukInput || whereFound || previewData || aiWordResult) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1504,6 +1666,7 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                     setEditIpa('');
                     setEditPartOfSpeech('');
                     setPreviewData(null);
+                    setAiWordResult(null);
                     setFormError(null);
                   }}
                   className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
@@ -1513,6 +1676,77 @@ export const DictionaryView: React.FC<DictionaryViewProps> = ({
                 </button>
               )}
             </div>
+
+            {aiWordResult && (
+              <div className="mt-4 rounded-2xl border border-emerald-800/70 bg-slate-950/85 p-3.5 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-amber-600/70 bg-amber-950/60 px-2 py-0.5 font-semibold text-amber-200">
+                      <Sparkles className="h-3 w-3" />
+                      {aiWordResult.register}
+                    </span>
+                    {aiWordResult.partOfSpeech && (
+                      <span className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-0.5 text-slate-300">
+                        {aiWordResult.partOfSpeech}
+                      </span>
+                    )}
+                    {aiWordResult.ipa && (
+                      <span className="font-mono-script text-emerald-400">
+                        {aiWordResult.ipa}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-slate-400">
+                    {aiWordResult.frequencyLabel}
+                  </span>
+                </div>
+
+                {aiWordResult.toneNoteUk && (
+                  <p className="text-[11px] text-slate-400">{aiWordResult.toneNoteUk}</p>
+                )}
+
+                <div className="rounded-xl border border-emerald-900/50 bg-emerald-950/25 p-2.5 space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Коли і де зустрічається
+                  </p>
+                  <p className="text-xs text-slate-100 leading-relaxed">
+                    {buildUsageNoteFromAi(aiWordResult)}
+                  </p>
+                  {aiWordResult.avoidWhenUk && (
+                    <p className="text-[11px] text-amber-200/90">
+                      <strong>Обережно:</strong> {aiWordResult.avoidWhenUk}
+                    </p>
+                  )}
+                </div>
+
+                {aiWordResult.examples.length > 0 && (
+                  <ul className="space-y-1">
+                    {aiWordResult.examples.slice(0, 2).map((ex, idx) => (
+                      <li
+                        key={idx}
+                        className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5"
+                      >
+                        <p className="text-slate-100">“{ex.en}”</p>
+                        <p className="text-[11px] text-slate-400">
+                          {ex.uk}
+                          {ex.situationUk ? ` · ${ex.situationUk}` : ''}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveAiWordFromModal()}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
+                >
+                  <Plus className="h-4 w-4" />
+                  {saving ? 'Додавання...' : 'Додати це слово до бази слів'}
+                </button>
+              </div>
+            )}
 
             {previewData && (
               <div className="mt-5 space-y-3.5 border-t border-slate-800 pt-4">

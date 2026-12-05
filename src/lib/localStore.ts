@@ -30,6 +30,7 @@ import {
   type ParsedWordEntry,
 } from './wordEntryParser.ts';
 import {
+  buildTermCanonicalVariants,
   cleanAndValidateCandidateTerm,
   findCuratedEquivalent,
   findSimilarWords,
@@ -464,12 +465,30 @@ function incrementWordRepetition(
   return w;
 }
 
+let memoryStateCache: LocalStoreState | null = null;
+let storageListenerBound = false;
+
+function ensureCrossTabCacheInvalidation() {
+  if (storageListenerBound || typeof window === 'undefined') return;
+  storageListenerBound = true;
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORE_KEY) {
+      memoryStateCache = null;
+    }
+  });
+}
+
 function loadState(): LocalStoreState {
   if (typeof window === 'undefined') return createInitialState();
+  ensureCrossTabCacheInvalidation();
+  if (memoryStateCache) {
+    return memoryStateCache;
+  }
   try {
     const raw = window.localStorage.getItem(STORE_KEY);
     if (!raw) {
       const init = createInitialState();
+      seedCuratedVocabularyIfNeeded(init);
       saveState(init);
       return init;
     }
@@ -535,11 +554,14 @@ function loadState(): LocalStoreState {
     const seededChanged = seedCuratedVocabularyIfNeeded(parsed);
     if (repairedChanged || seededChanged) {
       saveState(parsed);
+    } else {
+      memoryStateCache = parsed;
     }
     return parsed;
   } catch {
     const fresh = createInitialState();
     seedCuratedVocabularyIfNeeded(fresh);
+    memoryStateCache = fresh;
     return fresh;
   }
 }
@@ -547,7 +569,21 @@ function loadState(): LocalStoreState {
 function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
   let changed = false;
   const repaired: WordItem[] = [];
+  const canonIndex = new Map<string, number>();
+  const ukIndex = new Map<string, number>();
   const tombstonesToAdd: Array<{ en: string; partOfSpeech?: string | null }> = [];
+
+  const indexWord = (w: WordItem, idx: number) => {
+    if (w.en) {
+      const v = buildTermCanonicalVariants(w.en);
+      if (v.exact) canonIndex.set(v.exact, idx);
+      for (const k of v.canonical) if (k) canonIndex.set(k, idx);
+    }
+    if (!w.en && w.uk) {
+      const ukKey = w.uk.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (ukKey) ukIndex.set(ukKey, idx);
+    }
+  };
 
   for (const rawWord of state.words || []) {
     if (!rawWord) {
@@ -628,11 +664,23 @@ function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
       partOfSpeech: pos || null,
     });
 
-    const dup = normalizedItem.en
-      ? findWordEquivalent(normalizedItem.en, normalizedItem.partOfSpeech, repaired)?.word
-      : normalizedItem.uk
-        ? findWordByUkrainian(normalizedItem.uk, repaired)
-        : undefined;
+    let dupIdx = -1;
+    if (normalizedItem.en) {
+      const v = buildTermCanonicalVariants(normalizedItem.en);
+      for (const k of [v.exact, ...v.canonical]) {
+        if (!k) continue;
+        const hit = canonIndex.get(k);
+        if (hit !== undefined) {
+          dupIdx = hit;
+          break;
+        }
+      }
+    } else if (normalizedItem.uk) {
+      const ukKey = normalizedItem.uk.trim().toLowerCase().replace(/\s+/g, ' ');
+      const hit = ukIndex.get(ukKey);
+      if (hit !== undefined) dupIdx = hit;
+    }
+    const dup = dupIdx !== -1 ? repaired[dupIdx] : undefined;
 
     if (dup) {
       const scoreWord = (w: WordItem) =>
@@ -681,14 +729,17 @@ function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
       );
 
       if (keepIncoming) {
-        const dupIdx = repaired.indexOf(dup);
-        if (dupIdx !== -1) repaired[dupIdx] = primary;
+        repaired[dupIdx] = primary;
       }
+      indexWord(primary, dupIdx);
+      indexWord(secondary, dupIdx);
       changed = true;
       continue;
     }
 
+    const newIdx = repaired.length;
     repaired.push(normalizedItem);
+    indexWord(normalizedItem, newIdx);
   }
 
   if (tombstonesToAdd.length > 0) {
@@ -699,6 +750,7 @@ function sanitizeAndRepairWordsInState(state: LocalStoreState): boolean {
 }
 
 function saveState(state: LocalStoreState, skipCloudSync = false, immediateCloud = false) {
+  memoryStateCache = state;
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(STORE_KEY, JSON.stringify(state));
   if (!skipCloudSync) {
@@ -865,6 +917,9 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         ...(state.user.notificationSettingsJson || DEFAULT_NOTIFICATION_SETTINGS),
         ...(body.notificationSettingsJson as Partial<NotificationSettings>),
       });
+    }
+    if (typeof body.aiEnabled === 'boolean') {
+      state.user.aiEnabled = body.aiEnabled;
     }
     saveState(state);
     return state.user as T;
@@ -1239,6 +1294,18 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         antonyms: Array.isArray(body.antonyms) ? body.antonyms : lookup.antonyms,
         usage: String(body.usageUk || lookup.usageUk || ''),
       });
+      if (body.usageUk && (!dup.usageUk || body.dataSource === 'ai_verified')) {
+        dup.usageUk = String(body.usageUk);
+      }
+      if (body.register && body.register !== 'нейтральне' && (!dup.register || dup.register === 'нейтральне')) {
+        dup.register = String(body.register);
+      }
+      if (Array.isArray(body.examples) && body.examples.length > 0 && (!dup.examplesJson || dup.examplesJson.length === 0)) {
+        dup.examplesJson = body.examples;
+      }
+      if (Array.isArray(body.collocations) && body.collocations.length > 0 && (!dup.collocationsJson || dup.collocationsJson.length === 0)) {
+        dup.collocationsJson = body.collocations;
+      }
       if (body.allowAppendMeaning && uk && !dup.uk.toLowerCase().includes(uk.toLowerCase())) {
         dup.uk = dup.uk ? `${dup.uk}; ${uk}` : uk;
       }
@@ -1306,10 +1373,13 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         state: 0,
       },
     };
-    const finalWord =
-      body.autoVerify === false || !en
-        ? baseWord
-        : (await verifyWordWithLinguisticAI(baseWord)).word;
+    const skipRemoteVerify =
+      body.autoVerify === false ||
+      !en ||
+      (body.dataSource === 'ai_verified' && Boolean(body.aiVerified) && Boolean(uk));
+    const finalWord = skipRemoteVerify
+      ? baseWord
+      : (await verifyWordWithLinguisticAI(baseWord)).word;
     state.words.unshift(finalWord);
     saveState(state, false, true);
     return finalWord as T;
